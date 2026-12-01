@@ -1,17 +1,15 @@
 //! 「今回足した・変えたシナリオ」（仕様 21 章）と、形式チェックの結果の表示。
 //!
 //! 比べる相手は 2 通り。`sakka write` は起動の前に台本ディレクトリを写しておき（スナップショット）、
-//! `sakka summary --since <ref>` は git の過去の時点を読む。どちらもファイルを集めて daihon-core に渡すだけで、
-//! 差分は daihon-core の `diff` が出す。
+//! `sakka summary --since <ref>` は git の過去の時点を読む（daihon-core の `Project::at_git_rev`）。
+//! 写しからの台本は `Project::load_v2_or_empty`（v2 でなければ空の台本）で読み、差分は daihon-core の `diff` が出す。
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
-use anyhow::{Context, Result, bail};
-use daihon_core::{CoreConfig, DiffEntry, DiffKind, MemSource, Project, Version, diff, render_diff};
+use daihon_core::{DiffEntry, DiffKind, MemSource, Project, diff, render_diff};
 
 use crate::context::{Kind, Workspace};
 
@@ -41,46 +39,6 @@ fn collect(root: &Path, rel_dir: &str, mem: &mut MemSource) {
             let bytes = fs::read(&path).unwrap_or_default();
             mem.insert(rel, format!("<binary {} bytes>", bytes.len()));
         }
-    }
-}
-
-/// git の `rev` の時点の台本ディレクトリと `.daihon.toml` を読む。
-///
-/// daihon-core には git の過去の時点を読む口がない（`daihon diff` の CLI 側にある）ので、
-/// 同じやり方の薄い関数をここに置く（ファイルを集めるだけで、形式は解釈しない）。
-pub fn git_source_at(root: &Path, rev: &str, script_dir: &str) -> Result<MemSource> {
-    let ls = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-tree", "-r", "--name-only", rev, "--", script_dir, daihon_core::config::CONFIG_FILE])
-        .output()
-        .context("git を実行できません")?;
-    if !ls.status.success() {
-        bail!("git ls-tree {rev} に失敗しました: {}", String::from_utf8_lossy(&ls.stderr).trim());
-    }
-    let mut mem = MemSource::default();
-    for path in String::from_utf8_lossy(&ls.stdout).lines() {
-        let show = Command::new("git").arg("-C").arg(root).args(["show", &format!("{rev}:./{path}")]).output()?;
-        if show.status.success() {
-            mem.insert(path.to_string(), String::from_utf8_lossy(&show.stdout).into_owned());
-        }
-    }
-    Ok(mem)
-}
-
-/// 中身のない v2 の台本（比べる相手に台本がなかったとき）。
-pub fn empty_project(dir: &str) -> Project {
-    let mut mem = MemSource::default();
-    mem.insert(format!("{dir}/spec.md"), "---\ndaihon: 2\nproject: empty\n---\n\n## 目的\n-\n");
-    mem.insert(format!("{dir}/scenarios.md"), "## シナリオ\n");
-    Project::load_v2(&mem, &CoreConfig { script_dir: dir.to_string(), ..CoreConfig::default() }, dir)
-}
-
-/// 写しから比べる相手の台本を作る（v2 でなければ空の台本）。
-pub fn old_project(mem: &MemSource, dir: &str) -> Project {
-    match Project::load(mem) {
-        Ok(p) if p.version() == Version::V2 => p,
-        _ => empty_project(dir),
     }
 }
 

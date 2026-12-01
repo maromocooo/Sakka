@@ -13,7 +13,7 @@ use daihon_core::Project;
 use serde::Deserialize;
 
 use crate::context::{Workspace, render_summary};
-use crate::summary::{Summary, old_project, snapshot};
+use crate::summary::{Summary, snapshot};
 
 /// エージェントが返す案。
 #[derive(Debug, Clone, Deserialize)]
@@ -286,7 +286,7 @@ pub fn render_proposal(p: &Proposal) -> String {
 pub fn new_errors(ws: &Workspace, project: &Project, p: &Proposal) -> Vec<String> {
     let mut mem = snapshot(&ws.root, &project.script.dir);
     mem.insert(p.list_path.clone(), p.new_list.clone());
-    let after = old_project(&mem, &project.script.dir);
+    let after = Project::load_v2_or_empty(&mem, &project.script.dir);
     let before: HashSet<String> = project.report.issues.iter().filter(|i| i.is_error()).map(|i| i.to_string()).collect();
     after.report.issues.iter().filter(|i| i.is_error()).map(|i| i.to_string()).filter(|s| !before.contains(s)).collect()
 }
@@ -297,7 +297,7 @@ pub fn write(ws: &Workspace, project: &Project, p: &Proposal) -> Result<String> 
     fs::write(ws.root.join(&p.list_path), &p.new_list).with_context(|| format!("{} を書けません", p.list_path))?;
     let now = Workspace::open(&ws.root)?;
     let Some(new) = now.v2() else { bail!("書いたあとの台本を読めません") };
-    let old = old_project(&before, &project.script.dir);
+    let old = Project::load_v2_or_empty(&before, &project.script.dir);
     Ok(Summary::new(&old, new).render("書く前と比べて"))
 }
 

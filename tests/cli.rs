@@ -407,3 +407,80 @@ fn add_detects_duplicates_and_declines_rows_without_persona() {
     let list = fs::read_to_string(root.join("daihon/scenarios.md")).unwrap();
     assert!(!list.contains("session-start-2"));
 }
+
+/// `daihon check done-notify s1-c1 --fail --reason '許可したのに通知が出ない' --gap s1-c2` と同じ記録を
+/// daihon-core で残す（テストでは daihon の CLI を呼ばない）。
+fn record_done_notify_gap(root: &Path) {
+    use daihon_core::state::{By, Evidence, GapSide, RecordState, VirtualGap};
+    use daihon_core::{CheckRecord, Project};
+    let mut p = Project::open(root).unwrap();
+    let reason = "許可したのに通知が出ない";
+    let ev = Evidence { summary: Some(reason.into()), ..Default::default() };
+    p.record_check("done-notify", "s1-c1", CheckRecord { state: RecordState::Failed, by: By::Human, actor: Some("owner".into()), at: None, evidence: ev })
+        .unwrap();
+    let st = p.script.state.scenarios.get("done-notify").unwrap().clone();
+    let vrec = st.result("s1-c2").unwrap().clone();
+    assert_eq!(vrec.state, RecordState::Passed, "見本の s1-c2 は仮想で通っている");
+    let real_at = st.result("s1-c1").unwrap().at.clone().unwrap();
+    let gap = VirtualGap {
+        at: real_at.clone(),
+        virtual_side: GapSide { check: "s1-c2".into(), by: vrec.by, at: vrec.at.unwrap(), summary: None, extra: Default::default() },
+        real: GapSide { check: "s1-c1".into(), by: By::Human, at: real_at, summary: Some(reason.into()), extra: Default::default() },
+        finding: None,
+        extra: Default::default(),
+    };
+    p.add_virtual_gap("done-notify", gap).unwrap();
+}
+
+/// 偽のエージェント: プロンプトの要約に done-notify の仮想テストの穴が出ていることを確かめるだけ（台本は変えない）。
+const FAKE_EXPECT_GAP: &str = r#"#!/bin/sh
+set -e
+grep -q '### 仮想テストの穴（仕分けが要る）' "$SAKKA_PROMPT_FILE"
+grep -q '`done-notify`: 仮想では `s1-c2` が通った（script、.*）のに、実機の `s1-c1` が落ちた（human、.*）: 許可したのに通知が出ない' "$SAKKA_PROMPT_FILE"
+echo ok > "$FAKE_AGENT_LOG"
+"#;
+
+#[test]
+fn virtual_gap_is_passed_to_sakka_for_triage() {
+    let (tmp, root) = example_copy();
+    // 記録する前は、done-notify の穴は出ない。
+    let p = stdout(&sakka(&root, &["prompt"], &[]));
+    let gaps = p.split("### 仮想テストの穴（仕分けが要る）").nth(1).unwrap().split("\n### ").next().unwrap().split("==========").next().unwrap();
+    assert!(!gaps.contains("`done-notify`"), "{gaps}");
+
+    record_done_notify_gap(&root);
+    let o = sakka(&root, &["prompt"], &[]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let p = stdout(&o);
+    let summary = p.split("## 今の台本の要約").nth(1).unwrap().split("==========").next().unwrap();
+    let gaps = summary.split("### 仮想テストの穴（仕分けが要る）").nth(1).unwrap_or_else(|| panic!("{summary}"));
+    let line = gaps.lines().find(|l| l.starts_with("- `done-notify`")).unwrap_or_else(|| panic!("{gaps}"));
+    assert!(line.contains("仮想では `s1-c2` が通った（script、"), "{line}");
+    assert!(line.contains("実機の `s1-c1` が落ちた（human、"), "{line}");
+    assert!(line.ends_with(": 許可したのに通知が出ない"), "{line}");
+    assert!(gaps.contains("**相談が要る**: 仮想のチェックを実機に近づけて書き直すか、人の確認（`[manual]`）として残すか"), "{gaps}");
+    // 見本にもともとある穴（発見は未仕分け）も出る。
+    assert!(gaps.contains("- `session-handoff`: 仮想では `s2-c1` が通った"), "{gaps}");
+
+    // sakka write でも、エージェントに渡す要約に同じ穴が出る。
+    let agent = write_script(tmp.path(), "fake-gap.sh", FAKE_EXPECT_GAP);
+    let log = tmp.path().join("agent.log");
+    let cmd = format!("sh {}", agent.display());
+    let o = sakka(&root, &["write"], &[("SAKKA_AGENT_CMD", &cmd), ("FAKE_AGENT_LOG", log.to_str().unwrap())]);
+    assert!(o.status.success(), "stdout: {}\nstderr: {}", stdout(&o), stderr(&o));
+    assert_eq!(fs::read_to_string(&log).unwrap().trim(), "ok");
+}
+
+#[test]
+fn triaged_virtual_gap_is_not_listed() {
+    let (_tmp, root) = example_copy();
+    // 見本の session-handoff の穴の発見を triage.md で仕分け済みにする。
+    let triage = root.join("daihon/triage.md");
+    let mut text = fs::read_to_string(&triage).unwrap();
+    text.push_str("- `f-20261202-session-handoff-1` [declined]: 仮想の置き場所の違いは人の確認で見る\n");
+    fs::write(&triage, text).unwrap();
+    let p = stdout(&sakka(&root, &["prompt"], &[]));
+    let gaps = p.split("### 仮想テストの穴（仕分けが要る）").nth(1).unwrap().split("\n### ").next().unwrap().split("==========").next().unwrap();
+    assert!(!gaps.contains("session-handoff"), "{gaps}");
+    assert!(gaps.contains("- （なし）"), "{gaps}");
+}

@@ -258,6 +258,8 @@ pub fn render_summary(ws: &Workspace) -> String {
         let _ = writeln!(out, "- `{}` [{}] {}（from {from}）: {}", f.id, f.kind, target, f.summary);
     }
 
+    render_virtual_gaps(script, &mut out);
+
     let todos: Vec<_> = project.report.issues.iter().filter(|i| i.code == "V2-CONTENT-TODO").collect();
     if !todos.is_empty() {
         out.push_str("\n### 残っている TODO(sakka)\n\n");
@@ -266,6 +268,40 @@ pub fn render_summary(ws: &Workspace) -> String {
         }
     }
     out
+}
+
+/// 仮想テストの穴（仮想で通ったのに実機で落ちた記録。状態の `virtual_gaps`）のうち、仕分けの要るもの。
+///
+/// 穴は直したあとも消えないので、Sakka に渡した発見（`finding`）が `triage.md` で仕分け済みのものだけを除く。
+fn render_virtual_gaps(script: &daihon_core::Script, out: &mut String) {
+    out.push_str("\n### 仮想テストの穴（仕分けが要る）\n\n");
+    let mut any = false;
+    for (id, st) in &script.state.scenarios {
+        for g in &st.virtual_gaps {
+            let triaged = g.finding.as_ref().is_some_and(|f| script.triage.iter().any(|t| &t.finding == f));
+            if triaged {
+                continue;
+            }
+            any = true;
+            let by = |b: daihon_core::state::By| serde_json::to_value(b).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            let reason = g.real.summary.as_deref().unwrap_or("理由の記録なし");
+            let _ = writeln!(
+                out,
+                "- `{id}`: 仮想では `{}` が通った（{}、{}）のに、実機の `{}` が落ちた（{}、{}）: {reason}",
+                g.virtual_side.check,
+                by(g.virtual_side.by),
+                g.virtual_side.at,
+                g.real.check,
+                by(g.real.by),
+                g.real.at,
+            );
+        }
+    }
+    if any {
+        out.push_str("  - **相談が要る**: 仮想のチェックを実機に近づけて書き直すか、人の確認（`[manual]`）として残すか\n");
+    } else {
+        out.push_str("- （なし）\n");
+    }
 }
 
 fn render_v1(ws: &Workspace, out: &mut String) {

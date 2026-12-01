@@ -11,6 +11,7 @@ use sakka::install::{self, Target};
 use sakka::prompt::{self, Mode, Request};
 use sakka::summary::{self, Summary};
 use sakka::add;
+use daihon_core::Project;
 
 /// Sakka: ユーザーと対話しながら Daihon v2 の台本を書く。
 ///
@@ -155,7 +156,7 @@ fn cmd_session(root: &Path, flag: Option<AgentKind>, req: Request) -> Result<Exi
     println!("── Sakka の締め ──");
     print!("{}", summary::render_validation(&after));
     if let Some(project) = after.v2() {
-        let old = summary::old_project(&before, &project.script.dir);
+        let old = Project::load_v2_or_empty(&before, &project.script.dir);
         print!("{}", Summary::new(&old, project).render("対話の前と比べて"));
         let changed = summary::state_changes(&before, &summary::snapshot(&after.root, &project.script.dir), &project.script.dir);
         if !changed.is_empty() {
@@ -183,8 +184,7 @@ fn cmd_install(root: &Path, target: Target) -> Result<ExitCode> {
 fn cmd_summary(root: &Path, since: &str) -> Result<ExitCode> {
     let ws = Workspace::open(root)?;
     let Some(project) = ws.v2() else { bail!("`sakka summary` は v2 の台本があるリポジトリで使います") };
-    let mem = summary::git_source_at(&ws.root, since, &project.script.dir)?;
-    let old = summary::old_project(&mem, &project.script.dir);
+    let old = Project::at_git_rev(&ws.root, since, &project.script.dir)?;
     print!("{}", Summary::new(&old, project).render(&format!("{since} と比べて")));
     Ok(ExitCode::SUCCESS)
 }
