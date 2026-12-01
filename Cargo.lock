@@ -195,7 +195,7 @@ dependencies = [
 [[package]]
 name = "daihon-core"
 version = "0.1.0"
-source = "git+https://github.com/maromocooo/Daihon?branch=dev#f129faf3c57bcda45caebddf287a60b61f7a0939"
+source = "git+https://github.com/maromocooo/Daihon?branch=dev#f0d14c199aebce7c96405be94ae1a244c69e624a"
 dependencies = [
  "anyhow",
  "chrono",
