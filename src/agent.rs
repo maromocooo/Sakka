@@ -1,0 +1,228 @@
+//! エージェントの CLI の起動。コマンドと引数は差し替えられる（`SAKKA_AGENT_CMD` など）。
+//!
+//! コマンドは「テンプレート」で持つ。引数の中の次の文字列を置き換える。
+//!
+//! - `{prompt}`: 組み立てたプロンプトの全文
+//! - `{prompt_file}`: プロンプトを書いた一時ファイルのパス
+//! - `{kickoff}`: 最初に送る短い依頼
+//! - `{root}`: 対象のリポジトリ
+//!
+//! `{prompt}` も `{prompt_file}` も含まないテンプレートには、最後の引数としてプロンプトの全文を足す。
+//! 起動したプロセスには、環境変数 `SAKKA_PROMPT_FILE`・`SAKKA_ROOT`・`SAKKA_MODE` も渡す。
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+
+/// 対話で起動するコマンドを丸ごと差し替える環境変数。
+pub const ENV_AGENT_CMD: &str = "SAKKA_AGENT_CMD";
+/// 1 回だけの非対話の呼び出し（`sakka add`）のコマンドを差し替える環境変数。
+pub const ENV_ONESHOT_CMD: &str = "SAKKA_AGENT_ONESHOT_CMD";
+/// `--agent` を省いたときのエージェント。
+pub const ENV_AGENT: &str = "SAKKA_AGENT";
+
+/// 対応しているエージェント。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AgentKind {
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl AgentKind {
+    /// `--agent` の指定、なければ `SAKKA_AGENT`、なければ claude。
+    pub fn resolve(flag: Option<AgentKind>) -> Result<AgentKind> {
+        if let Some(a) = flag {
+            return Ok(a);
+        }
+        match std::env::var(ENV_AGENT) {
+            Ok(v) if !v.trim().is_empty() => match v.trim().to_ascii_lowercase().as_str() {
+                "claude" => Ok(AgentKind::Claude),
+                "codex" => Ok(AgentKind::Codex),
+                "agy" => Ok(AgentKind::Agy),
+                other => bail!("{ENV_AGENT}={other} は使えません（claude・codex・agy のどれか）"),
+            },
+            _ => Ok(AgentKind::Claude),
+        }
+    }
+
+    /// 対話で起動するときの既定のテンプレート。
+    pub fn interactive_template(self) -> Vec<String> {
+        let v: &[&str] = match self {
+            // スキルと仕様はシステムプロンプトに足し、最初の発言は短い依頼にする。
+            AgentKind::Claude => &["claude", "--append-system-prompt", "{prompt}", "{kickoff}"],
+            // 最初の発言としてプロンプトの全文を渡す。
+            AgentKind::Codex => &["codex", "{prompt}"],
+            // 【仮決め】agy の対話の起動の仕方は確かめていない。合わなければ SAKKA_AGENT_CMD で差し替える。
+            AgentKind::Agy => &["agy", "{prompt}"],
+        };
+        v.iter().map(ToString::to_string).collect()
+    }
+
+    /// 1 回だけの非対話の呼び出しの既定のテンプレート（標準出力に答えが出る）。
+    pub fn oneshot_template(self) -> Vec<String> {
+        let v: &[&str] = match self {
+            AgentKind::Claude => &["claude", "-p", "--permission-mode", "plan", "{prompt}"],
+            AgentKind::Codex => &["codex", "exec", "--sandbox", "read-only", "{prompt}"],
+            AgentKind::Agy => &["agy", "--output-format", "text", "--sandbox", "{prompt}"],
+        };
+        v.iter().map(ToString::to_string).collect()
+    }
+}
+
+/// 環境変数のテンプレート（あれば）を引数に分ける。
+fn template_from_env(var: &str) -> Result<Option<Vec<String>>> {
+    match std::env::var(var) {
+        Ok(v) if !v.trim().is_empty() => {
+            let parts = shell_words::split(&v).with_context(|| format!("{var} を引数に分けられません: {v}"))?;
+            Ok(Some(parts))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// 対話で起動するテンプレート（`SAKKA_AGENT_CMD` があればそれ）。
+pub fn interactive_command(kind: AgentKind) -> Result<Vec<String>> {
+    Ok(template_from_env(ENV_AGENT_CMD)?.unwrap_or_else(|| kind.interactive_template()))
+}
+
+/// 非対話のテンプレート（`SAKKA_AGENT_ONESHOT_CMD` があればそれ）。
+pub fn oneshot_command(kind: AgentKind) -> Result<Vec<String>> {
+    Ok(template_from_env(ENV_ONESHOT_CMD)?.unwrap_or_else(|| kind.oneshot_template()))
+}
+
+/// 置き換えに使う値。
+#[derive(Debug, Clone)]
+pub struct Vars<'a> {
+    pub prompt: &'a str,
+    pub prompt_file: &'a Path,
+    pub kickoff: &'a str,
+    pub root: &'a Path,
+}
+
+/// テンプレートの置き換え。
+pub fn expand(template: &[String], vars: &Vars) -> Vec<String> {
+    let has_prompt = template.iter().any(|a| a.contains("{prompt}") || a.contains("{prompt_file}"));
+    let mut out: Vec<String> = template
+        .iter()
+        .map(|a| {
+            a.replace("{prompt_file}", &vars.prompt_file.to_string_lossy())
+                .replace("{kickoff}", vars.kickoff)
+                .replace("{root}", &vars.root.to_string_lossy())
+                .replace("{prompt}", vars.prompt)
+        })
+        .collect();
+    if !has_prompt {
+        out.push(vars.prompt.to_string());
+    }
+    out
+}
+
+/// プロンプトを書いた一時ファイル。落とすと消える。
+pub struct PromptFile {
+    pub path: PathBuf,
+}
+
+impl PromptFile {
+    pub fn create(prompt: &str) -> Result<Self> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("sakka-prompt-{}-{nanos}.md", std::process::id()));
+        fs::write(&path, prompt).with_context(|| format!("プロンプトの一時ファイルを書けません: {}", path.display()))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for PromptFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn command_for(args: &[String], root: &Path, prompt_file: &Path, mode: &str) -> Result<Command> {
+    let Some((program, rest)) = args.split_first() else { bail!("エージェントのコマンドが空です") };
+    let mut cmd = Command::new(program);
+    cmd.args(rest)
+        .current_dir(root)
+        .env("SAKKA_PROMPT_FILE", prompt_file)
+        .env("SAKKA_ROOT", root)
+        .env("SAKKA_MODE", mode);
+    Ok(cmd)
+}
+
+fn spawn_error(program: &str, e: std::io::Error) -> anyhow::Error {
+    if e.kind() == ErrorKind::NotFound {
+        anyhow::anyhow!(
+            "エージェントのコマンド `{program}` が見つかりません。--agent で別のエージェントを選ぶか、{ENV_AGENT_CMD} でコマンドを指定してください"
+        )
+    } else {
+        anyhow::anyhow!("エージェントのコマンド `{program}` を起動できません: {e}")
+    }
+}
+
+/// エージェントを対話で起動し、終わるまで待つ（標準入出力はそのまま渡す）。
+pub fn run_interactive(template: &[String], prompt: &str, kickoff: &str, root: &Path, mode: &str) -> Result<ExitStatus> {
+    let file = PromptFile::create(prompt)?;
+    let args = expand(template, &Vars { prompt, prompt_file: &file.path, kickoff, root });
+    let mut cmd = command_for(&args, root, &file.path, mode)?;
+    cmd.stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    cmd.status().map_err(|e| spawn_error(&args[0], e))
+}
+
+/// エージェントを 1 回だけ非対話で呼び、標準出力を返す。
+pub fn run_oneshot(template: &[String], prompt: &str, root: &Path) -> Result<String> {
+    let file = PromptFile::create(prompt)?;
+    let args = expand(template, &Vars { prompt, prompt_file: &file.path, kickoff: "", root });
+    let mut cmd = command_for(&args, root, &file.path, "add")?;
+    cmd.stdin(Stdio::null());
+    let out = cmd.output().map_err(|e| spawn_error(&args[0], e))?;
+    if !out.status.success() {
+        bail!(
+            "エージェントが失敗しました（終了コード {:?}）: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars<'a>(file: &'a Path, root: &'a Path) -> Vars<'a> {
+        Vars { prompt: "全文 with spaces", prompt_file: file, kickoff: "始めて", root }
+    }
+
+    #[test]
+    fn expand_replaces_placeholders_without_resplitting() {
+        let t: Vec<String> = ["claude", "--append-system-prompt", "{prompt}", "{kickoff}"].map(String::from).to_vec();
+        let args = expand(&t, &vars(Path::new("/t/p.md"), Path::new("/r")));
+        assert_eq!(args, vec!["claude", "--append-system-prompt", "全文 with spaces", "始めて"]);
+    }
+
+    #[test]
+    fn expand_appends_prompt_when_template_has_none() {
+        let t = shell_words::split("sh ./fake.sh --root {root}").unwrap();
+        let args = expand(&t, &vars(Path::new("/t/p.md"), Path::new("/r")));
+        assert_eq!(args, vec!["sh", "./fake.sh", "--root", "/r", "全文 with spaces"]);
+    }
+
+    #[test]
+    fn expand_prompt_file_only() {
+        let t = shell_words::split("agent --file {prompt_file}").unwrap();
+        let args = expand(&t, &vars(Path::new("/t/p.md"), Path::new("/r")));
+        assert_eq!(args, vec!["agent", "--file", "/t/p.md"]);
+    }
+
+    #[test]
+    fn default_templates_carry_the_prompt() {
+        for k in [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy] {
+            assert!(k.interactive_template().iter().any(|a| a == "{prompt}"));
+            assert!(k.oneshot_template().iter().any(|a| a == "{prompt}"));
+        }
+    }
+}

@@ -1,0 +1,293 @@
+//! プロンプトを組み立てる: スキル ＋ このセッションでやること ＋ 今の台本の要約 ＋ 仕様の本文。
+
+use std::fmt::Write as _;
+use std::fs;
+
+use anyhow::{Result, bail};
+use daihon_core::{SPEC_MARKDOWN, Status, status_report};
+
+use crate::context::{Kind, Workspace, render_summary, row_line, row_sublines};
+use crate::skill;
+
+/// 対話のモード。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Mode {
+    /// 新規作成・追加・変更（台本の有無で自動で切り替える）。
+    Write,
+    /// 着手が近いシナリオの詳細（要件とチェック）を書く。
+    Detail,
+    /// 先行調査の結果や発見を相談し、仕分ける。
+    Consult,
+    /// v1 から移した台本の書き直し。
+    Migrate,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Write => "write",
+            Mode::Detail => "detail",
+            Mode::Consult => "consult",
+            Mode::Migrate => "migrate",
+        }
+    }
+}
+
+/// プロンプトの組み立ての指定。
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    pub mode: Option<Mode>,
+    pub scenario: Option<String>,
+    pub spike: Option<String>,
+    pub finding: Option<String>,
+}
+
+impl Request {
+    pub fn mode(&self) -> Mode {
+        self.mode.unwrap_or(if self.spike.is_some() || self.finding.is_some() { Mode::Consult } else { Mode::Write })
+    }
+}
+
+/// 仕様の本文のうち、第 2 部（v2）だけ。見つからなければ全文。
+pub fn spec_part2() -> &'static str {
+    match SPEC_MARKDOWN.find("\n# 第 2 部") {
+        Some(pos) => &SPEC_MARKDOWN[pos + 1..],
+        None => SPEC_MARKDOWN,
+    }
+}
+
+/// エージェントに最初に送る短い依頼（全文はシステムプロンプトか、プロンプトのファイルで渡す）。
+pub fn kickoff(req: &Request) -> String {
+    let what = match req.mode() {
+        Mode::Write => "台本を書く対話",
+        Mode::Detail => "着手が近いシナリオの詳細を書く対話",
+        Mode::Consult => "先行調査の結果や発見を相談する対話",
+        Mode::Migrate => "v1 から移した台本を書き直す対話",
+    };
+    format!("Sakka として、{what}を始めてください。指示どおり、まず今の台本で先に知らせるべきことを短く見せてから、私に問いかけてください。")
+}
+
+const SEP: &str = "\n\n==========\n\n";
+
+/// プロンプト全体を組み立てる。
+pub fn build(ws: &Workspace, req: &Request) -> Result<String> {
+    let mode = req.mode();
+    let session = session_section(ws, req, mode)?;
+    let mut out = String::new();
+    out.push_str("# Sakka として台本を書く\n\n");
+    out.push_str(
+        "このプロンプトは `sakka prompt` が組み立てたものです。次の 4 つが順に入っています。\n\n\
+         1. Sakka のスキル（ふるまいの決まり。必ず従う）\n\
+         2. このセッションでやること（モードと対象）\n\
+         3. 今の台本の要約（daihon-core で読んだもの）\n\
+         4. 形式の仕様（Daihon の `docs/scenario-format.md` 第 2 部。形式の正本）\n\n\
+         スキルの「形式の仕様の読み方」にある `daihon spec` は、4 が入っているので実行しなくてよい。",
+    );
+    out.push_str(SEP);
+    out.push_str("# 1. Sakka のスキル\n\n");
+    out.push_str(&skill::render_for_prompt());
+    out.push_str(SEP);
+    out.push_str("# 2. このセッションでやること\n\n");
+    out.push_str(&session);
+    out.push_str(SEP);
+    out.push_str("# 3. 今の台本\n\n");
+    out.push_str(&render_summary(ws));
+    out.push_str(SEP);
+    out.push_str("# 4. 形式の仕様（Daihon の docs/scenario-format.md 第 2 部）\n\n");
+    out.push_str(spec_part2());
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn closing_note(out: &mut String) {
+    out.push_str(
+        "\n終わる前に、スキルの 7 章の締め（形式チェック → 今回の差分 → 読んでほしい範囲 → ペルソナの承認の案内 → 残したこと）を必ず行う。\n",
+    );
+}
+
+fn session_section(ws: &Workspace, req: &Request, mode: Mode) -> Result<String> {
+    let mut out = String::new();
+    let dir = ws.script_dir();
+    match mode {
+        Mode::Write => match ws.kind {
+            Kind::None => {
+                let _ = writeln!(out, "- モード: **新規作成**（台本はまだありません）");
+                let _ = writeln!(out, "- 台本ディレクトリ: `{dir}/`");
+                out.push_str(
+                    "\n進め方: スキルの 4 章を最初から。まず何を作りたいかを聞き、ペルソナを先に決め、シナリオを 1 行ずつ広く洗い出す。\n",
+                );
+                if !ws.has_config_file {
+                    out.push_str(
+                        "`.daihon.toml` がない。ユーザーの了解を得て `daihon init --v2 --project <id>` で雛形を作るか、`daihon` が無ければ仕様 8.2 と 12〜14 章に従って `spec.md` と `scenarios.md` を直接作る。\
+                         リポジトリに `Daihon/` のような名前のフォルダがあるときは、仕様 9.2 の注意（大文字と小文字）に従い `script_dir` を別の名前にする。\n",
+                    );
+                }
+            }
+            Kind::V1 => {
+                out.push_str("- モード: **移行の案内**（v1 の台本しかありません）\n\n");
+                out.push_str("進め方: スキルの `reference/migrate.md` の「v1 のままのとき」に従う。`daihon migrate` は自分では実行しない。\n");
+            }
+            Kind::V2 => {
+                let _ = writeln!(out, "- モード: **追加・変更**（台本があります）");
+                let _ = writeln!(out, "- 台本ディレクトリ: `{dir}/`");
+                out.push_str(
+                    "\n進め方: スキルの 3 章の順で始める（先に知らせるべきことを 1 行ずつ見せ、何をしたいかを聞く）。そのあとは 4 章の該当するところから。\
+                     既存の行・ペルソナ・見送りを読み、重複や、見送り済みのものの蒸し返しを避ける。\n",
+                );
+                if ws.todo_count() > 0 || ws.arrow_error_count() > 0 {
+                    let _ = writeln!(
+                        out,
+                        "\n移行の書き直しが残っている（`TODO(sakka)` {} 件、区切りのないチェック {} 件）。始めに、先にこれを片づけるかを聞く（`reference/migrate.md`）。",
+                        ws.todo_count(),
+                        ws.arrow_error_count()
+                    );
+                }
+            }
+        },
+        Mode::Migrate => {
+            out.push_str("- モード: **移行**\n\n");
+            match ws.kind {
+                Kind::V2 => {
+                    let _ = writeln!(
+                        out,
+                        "進め方: スキルの `reference/migrate.md` の「進め方」に従う。残り: `TODO(sakka)` {} 件、区切りのないチェック {} 件。",
+                        ws.todo_count(),
+                        ws.arrow_error_count()
+                    );
+                }
+                _ => out.push_str("進め方: スキルの `reference/migrate.md` の「v1 のままのとき」に従う。`daihon migrate` は自分では実行しない。\n"),
+            }
+        }
+        Mode::Detail => detail_section(ws, req, &mut out)?,
+        Mode::Consult => consult_section(ws, req, &mut out)?,
+    }
+    closing_note(&mut out);
+    Ok(out)
+}
+
+fn require_v2<'a>(ws: &'a Workspace, what: &str) -> Result<&'a daihon_core::Project> {
+    match ws.v2() {
+        Some(p) => Ok(p),
+        None => bail!("{what}は v2 の台本があるリポジトリで使います（{} に v2 の台本がありません）", ws.root.display()),
+    }
+}
+
+fn read_rel(ws: &Workspace, rel: &str) -> Option<String> {
+    fs::read_to_string(ws.root.join(rel)).ok()
+}
+
+fn fenced(out: &mut String, label: &str, body: &str) {
+    let _ = writeln!(out, "\n`{label}`:\n\n````markdown\n{}\n````", body.trim_end());
+}
+
+fn detail_section(ws: &Workspace, req: &Request, out: &mut String) -> Result<()> {
+    let project = require_v2(ws, "詳細のモード")?;
+    let script = &project.script;
+    out.push_str("- モード: **詳細**（着手が近いシナリオだけ、要件と「操作 → 期待」のチェックを書く）\n\n");
+    out.push_str("進め方: スキルの 5 章と 6 章。操作の対象（画面・コマンド）が決まっていない部分は、質問して決めるか先に送る。\n");
+    match &req.scenario {
+        Some(id) => {
+            let Some(e) = script.scenario(id) else { bail!("シナリオ `{id}` は一覧にありません") };
+            if e.declined {
+                bail!("シナリオ `{id}` は見送りにあります（詳細を書く前に、復活させるかを決めてください）");
+            }
+            let _ = writeln!(out, "\n対象のシナリオ:\n\n{}", row_line(e));
+            for l in row_sublines(e) {
+                let _ = writeln!(out, "{l}");
+            }
+            match e.detail.as_ref().and_then(|d| read_rel(ws, &d.path).map(|t| (d.path.clone(), t))) {
+                Some((path, text)) => fenced(out, &path, &text),
+                None => {
+                    let _ = writeln!(out, "\n詳細はまだありません（`{}` に作る）。", script.rel(&format!("scenarios/{id}.md")));
+                }
+            }
+        }
+        None => {
+            let report = status_report(script);
+            let mut cands: Vec<_> = report
+                .scenarios
+                .iter()
+                .filter(|v| v.status == Status::Undetailed && v.blocked_by.is_empty())
+                .collect();
+            cands.sort_by_key(|v| v.priority.map(|p| p.to_string()).unwrap_or_else(|| "P9".into()));
+            out.push_str("\n対象はユーザーに選んでもらう。候補（詳細がなく、依存を満たしているもの。優先度の高い順）:\n\n");
+            if cands.is_empty() {
+                out.push_str("- （候補なし。詳細のあるシナリオの見直しか、依存先から片づけるかを聞く）\n");
+            }
+            for v in cands.iter().take(5) {
+                if let Some(e) = script.scenario(&v.id) {
+                    let _ = writeln!(out, "{}", row_line(e));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn consult_section(ws: &Workspace, req: &Request, out: &mut String) -> Result<()> {
+    let project = require_v2(ws, "相談のモード")?;
+    let script = &project.script;
+    out.push_str("- モード: **相談**\n\n");
+    out.push_str("進め方: スキルの `reference/consult.md` の「流れ」に従う。決めるのはユーザー。決めた内容は台本に書き、発見から来たときは `triage.md` に 1 行書く。\n");
+    let dependents = |id: &str| {
+        script
+            .active_scenarios()
+            .filter(|e| e.after.iter().any(|d| matches!(d, daihon_core::Dependency::Spike(s) if s == id)))
+            .map(row_line)
+            .collect::<Vec<_>>()
+    };
+    if let Some(id) = &req.spike {
+        let Some(spike) = script.spike(id) else { bail!("先行調査 `{id}` はありません（`{}`）", script.rel("spikes/")) };
+        let status = daihon_core::spike_status(script, id);
+        let _ = writeln!(out, "\n対象: 先行調査 `spike:{id}`（結果: {}）", status.label());
+        if let Some(text) = read_rel(ws, &spike.path) {
+            fenced(out, &spike.path, &text);
+        }
+        match script.state.spikes.get(id) {
+            Some(st) => {
+                let json = serde_json::to_string_pretty(st)?;
+                let _ = writeln!(out, "\n結果（`{}`。読むだけ）:\n\n```json\n{json}\n```", script.rel(&format!("state/spikes/{id}.json")));
+            }
+            None => out.push_str("\n結果はまだ記録されていません（期限切れなら「続ける・方式を変える・縮める」を相談する）。\n"),
+        }
+        let deps = dependents(id);
+        out.push_str("\nこの先行調査に依存するシナリオ:\n\n");
+        if deps.is_empty() {
+            out.push_str("- （なし）\n");
+        }
+        for d in deps {
+            let _ = writeln!(out, "{d}");
+        }
+    }
+    if let Some(id) = &req.finding {
+        let Some(f) = script.state.findings.iter().find(|f| &f.id == id) else {
+            bail!("発見 `{id}` はありません（`{}`）", script.rel("state/findings/"))
+        };
+        let triaged = script.triage.iter().any(|t| &t.finding == id);
+        let _ = writeln!(out, "\n対象: 発見 `{id}`（{}）", if triaged { "仕分け済み。仕分けを見直す相談" } else { "未仕分け" });
+        let json = serde_json::to_string_pretty(f)?;
+        let _ = writeln!(out, "\n```json\n{json}\n```");
+        if let Some(sid) = &f.scenario
+            && let Some(e) = script.scenario(sid)
+        {
+            let _ = writeln!(out, "\n関係するシナリオ:\n\n{}", row_line(e));
+            if let Some(d) = &e.detail
+                && let Some(text) = read_rel(ws, &d.path)
+            {
+                fenced(out, &d.path, &text);
+            }
+        }
+        if let Some(sp) = &f.spike
+            && let Some(s) = script.spike(sp)
+            && let Some(text) = read_rel(ws, &s.path)
+        {
+            fenced(out, &s.path, &text);
+        }
+    }
+    if req.spike.is_none() && req.finding.is_none() {
+        out.push_str("\n対象が指定されていない。「3. 今の台本」の未仕分けの発見と、相談が要る先行調査を 1 行ずつ見せ、どれから扱うかを聞く。\n");
+    }
+    Ok(())
+}
