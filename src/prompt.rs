@@ -287,7 +287,7 @@ fn consult_section(ws: &Workspace, req: &Request, out: &mut String) -> Result<()
         }
     }
     if req.spike.is_none() && req.finding.is_none() {
-        out.push_str("\n対象が指定されていない。「3. 今の台本」の未仕分けの発見と、相談が要る先行調査を 1 行ずつ見せ、どれから扱うかを聞く。\n");
+        out.push_str("\n対象が指定されていない。「3. 今の台本」の未仕分けの発見、仕分けの要る仮想テストの穴、相談が要る先行調査を 1 行ずつ見せ、どれから扱うかを聞く。\n");
     }
     Ok(())
 }
