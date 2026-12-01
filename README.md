@@ -1,6 +1,125 @@
 # Sakka
 
-Sakka（作家）は、ユーザーと対話しながら Daihon 形式の台本を書き上げるエージェントです。
+Sakka（作家）は、ユーザーと対話しながら [Daihon](https://github.com/maromocooo/Daihon) v2 形式の台本を書き上げるエージェントです。
 [Gekidan](https://github.com/maromocooo/Gekidan) エコシステム（Daihon・Sakka・Kantoku・Yakusha）の一部です。
 
-中身はこれから追加します。
+- 何を作るか（`spec.md`）、誰が使うか（`personas/`）、どう使うか（`scenarios.md` の 1 行）を、対話で決めて台本にします。
+- 着手が近いシナリオだけ、要件と「操作 → 期待」のチェック（`scenarios/<id>.md`）を書きます。
+- 先行調査が不可だったときや、Kantoku・Yakusha から発見が渡されたときは、代替案・範囲を縮める・見送るをユーザーと相談し、決めたことを台本に残します。
+- オーナーが読むのは、ペルソナの定義とシナリオの 1 行と、その差分までです。Sakka は毎回の締めで、今回足した・変えたシナリオを 1 行ずつ見せます。
+
+今は、アプリとして作り込む前の段階です。中身は **対話で台本を書くスキル（プロンプト）** と、**それを呼ぶ CLI `sakka`** の 2 つです。
+
+## 書ける範囲の決まり
+
+| 範囲 | Sakka |
+| :--- | :--- |
+| 台本の中身: `spec.md`・`personas/`・`scenarios.md`・`scenarios/`・`spikes/`・`triage.md` | 書く（中身を書くのは Sakka だけ） |
+| 台本の状態: `state/`（チェックの結果、先行調査の結果、承認、発見） | 読むが、書かない（書くのは Kantoku と、人が使う `daihon check`・`daihon approve`） |
+| コード、テスト、設定、台本の外のファイル | 書かない |
+
+- ペルソナの承認はオーナーが `daihon approve persona <id>` で行います。Sakka は案内だけします。
+- `sakka write` は、対話のあいだに `state/` が変わっていたら知らせます。
+- 台本の形式は自前で解釈しません。読み込み・形式チェック・差分・仕様の本文は、Daihon の共通クレート `daihon-core` を使います。形式の仕様は Daihon の `docs/scenario-format.md`（第 2 部）だけが正本で、スキルには書き写していません。
+
+## スキルだけ入れて使う
+
+いつものコーディングエージェントの中で Sakka を呼ぶ使い方です。
+
+```bash
+sakka install --target claude   # .claude/skills/sakka/ に入れる（Claude Code）
+sakka install --target codex    # .agents/skills/sakka/ に入れる（Codex）
+sakka install --target agy      # .agents/skills/sakka/ に入れる（agy）
+```
+
+- 入れるのは `skills/sakka/` のファイルだけです。ほかのファイル（`CLAUDE.md` やほかのスキル）には触りません。何度流しても同じ結果になります（中身が同じファイルは書き直しません）。
+- CLI を使わずに、このリポジトリの `skills/sakka/` をそのまま `.claude/skills/sakka/` などに写しても使えます。
+- エージェントに「台本を書きたい」「シナリオを足したい」と頼むと、スキルが読み込まれます。スキルは最初に `daihon spec` で形式の仕様を読み、締めで `daihon validate` と `sakka summary`（または `daihon diff --since HEAD`）を実行します。`daihon` コマンドが入っていることが前提です。
+
+## CLI の使い方
+
+```bash
+cargo install --path .           # このリポジトリから入れる
+```
+
+| コマンド | すること |
+| :--- | :--- |
+| `sakka write [--root <リポジトリ>] [--agent claude\|codex\|agy]` | 既定のコマンド（`sakka` だけでもよい）。組み立てたプロンプトを付けてエージェントを対話で起動し、終わったら形式チェックの結果と、今回足した・変えたシナリオを出す。台本が無ければ新規作成、あれば追加・変更の流れになる |
+| `sakka prompt [--mode write\|detail\|consult\|migrate] [--scenario <id>] [--spike <id>] [--finding <id>]` | 組み立てたプロンプト（スキル＋このセッションでやること＋今の台本の要約＋仕様の本文）を標準出力に出す。テストとデバッグの入口。ほかのエージェントに貼り付けて使うこともできる |
+| `sakka install --target claude\|codex\|agy` | スキルをリポジトリに入れる |
+| `sakka summary [--since <git の ref>]` | 今回足した・変えたシナリオを、Daihon の仕様 21 章の形で 1 行ずつ出す（既定は `HEAD` と比べる） |
+| `sakka consult --spike <id>`／`sakka consult --finding <id>` | 先行調査の結果や発見を文脈に入れて、相談のモードで対話を起動する |
+| `sakka validate` | 形式チェックの結果を出す（`daihon validate` が無いときの代わり。エラーがあれば終了コード 1） |
+| `sakka add "<要望>" [--yes]` | 1 回の非対話の呼び出しで、一覧に 1 行足す案を出す。重複を検出し、確認のうえ書く（Daihon の `register`・`togaki` の後継）。使うペルソナがいない案は見送りの行にする |
+
+すべてのコマンドは `--root <リポジトリ>`（既定は今のディレクトリ）を受け付けます。台本ディレクトリは `.daihon.toml` の `script_dir`（既定 `daihon/`）です。
+
+プロンプトに入る「今の台本の要約」: 形式チェックの結果、ペルソナと承認の状態、一覧の行（グループ・補助行・導いた状態）、見送り、先行調査の結果（不可・条件つき可は相談が要ると示す）、未仕分けの発見、残っている `TODO(sakka)`。
+
+### 例
+
+```bash
+sakka prompt --root ~/Gekidan | less                            # Gekidan 自身の台本で組み立てたプロンプトを見る
+sakka prompt --root ~/Gekidan --mode detail                     # 詳細を書く候補（詳細がなく、依存を満たした行）
+sakka prompt --root ~/Gekidan/Daihon/examples/v2 --spike notify-permission
+sakka summary --root ~/Gekidan --since HEAD~3
+sakka write --root path/to/product                              # Claude Code で対話を始める
+```
+
+## エージェントの差し替え
+
+| 環境変数 | 意味 |
+| :--- | :--- |
+| `SAKKA_AGENT` | `--agent` を省いたときのエージェント（`claude`・`codex`・`agy`。既定 `claude`） |
+| `SAKKA_AGENT_CMD` | 対話で起動するコマンドを丸ごと差し替える（`write`・`consult`） |
+| `SAKKA_AGENT_ONESHOT_CMD` | 非対話の 1 回の呼び出しのコマンドを差し替える（`add`。標準出力に答えを出すこと） |
+
+コマンドはシェルと同じ規則で引数に分けてから、引数の中の次の文字列を置き換えます。`{prompt}` も `{prompt_file}` も無いときは、最後の引数にプロンプトの全文を足します。
+
+| 置き換える文字列 | 中身 |
+| :--- | :--- |
+| `{prompt}` | 組み立てたプロンプトの全文 |
+| `{prompt_file}` | プロンプトを書いた一時ファイルのパス（終わったら消す） |
+| `{kickoff}` | 最初に送る短い依頼 |
+| `{root}` | 対象のリポジトリ |
+
+起動したプロセスには、環境変数 `SAKKA_PROMPT_FILE`（プロンプトのファイル）・`SAKKA_ROOT`・`SAKKA_MODE` も渡します。作業ディレクトリは対象のリポジトリです。
+
+既定のコマンド:
+
+| エージェント | 対話（`write`・`consult`） | 非対話（`add`） |
+| :--- | :--- | :--- |
+| claude | `claude --append-system-prompt {prompt} {kickoff}` | `claude -p --permission-mode plan {prompt}` |
+| codex | `codex {prompt}` | `codex exec --sandbox read-only {prompt}` |
+| agy | `agy {prompt}`（仮。確かめていない） | `agy --output-format text --sandbox {prompt}` |
+
+例（テスト用の偽のエージェント）:
+
+```bash
+SAKKA_AGENT_CMD="sh ./fake-agent.sh" sakka write --root /tmp/repo
+SAKKA_AGENT_CMD="my-agent --instructions-file {prompt_file}" sakka write
+```
+
+## 構成
+
+```
+skills/sakka/SKILL.md              スキルの本体（ふるまいの決まり、進め方、機械的に決めること、毎回の締め）
+skills/sakka/reference/            場面ごとの参照: questions.md（問いかけ）・consult.md（相談と発見の仕分け）・migrate.md（v1 からの移行）
+src/context.rs                     daihon-core で台本を読み、今の台本の要約を作る
+src/prompt.rs                      プロンプトを組み立てる（モードごとの「このセッションでやること」）
+src/agent.rs                       エージェントの起動（差し替え口）
+src/summary.rs                     今回の差分（スナップショットか git の過去の時点と比べる）と形式チェックの表示
+src/install.rs                     スキルを入れる
+src/add.rs                         sakka add
+tests/cli.rs                       統合テスト（偽のエージェントのシェルスクリプトを差す。本物のモデルは呼ばない）
+tests/fixtures/example-v2/         Daihon の examples/v2 の写し
+```
+
+## テスト
+
+```bash
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+対話そのものの質は自動では確かめません。決定的に確かめられること（プロンプトに何が入るか、install の結果、偽のエージェントが台本を書いたあとの形式チェックと差分、`add` の重複の検出と書き込み）をテストしています。
