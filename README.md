@@ -35,7 +35,7 @@ sakka install --target agy      # .agents/skills/sakka/ に入れる（agy）
 
 - 入れるのは `skills/sakka/` のファイルだけです。ほかのファイル（`CLAUDE.md` やほかのスキル）には触りません。何度流しても同じ結果になります（中身が同じファイルは書き直しません）。
 - CLI を使わずに、このリポジトリの `skills/sakka/` をそのまま `.claude/skills/sakka/` などに写しても使えます。
-- エージェントに「台本を書きたい」「シナリオを足したい」と頼むと、スキルが読み込まれます。スキルは最初に `daihon spec` で形式の仕様を読み、締めで `daihon validate` と `sakka summary`（または `daihon diff --since HEAD`）を実行します。`daihon` コマンドが入っていることが前提です。
+- エージェントに「台本を書きたい」「シナリオを足したい」と頼むと、スキルが読み込まれます。スキルは最初に `daihon spec` で形式の仕様を読み、締めで `daihon validate` と `sakka summary --since HEAD`（または `daihon diff --since HEAD`）を実行します。`daihon` コマンドが入っていることが前提です。
 
 ## CLI の使い方
 
@@ -45,15 +45,24 @@ cargo install --path .           # このリポジトリから入れる
 
 | コマンド | すること |
 | :--- | :--- |
-| `sakka write [--root <リポジトリ>] [--agent claude\|codex\|agy]` | 既定のコマンド（`sakka` だけでもよい）。組み立てたプロンプトを付けてエージェントを対話で起動し、終わったら形式チェックの結果と、今回足した・変えたシナリオを出す。台本が無ければ新規作成、あれば追加・変更の流れになる |
+| `sakka write [--root <リポジトリ>] [--agent claude\|codex\|agy] [--no-commit]` | 既定のコマンド（`sakka` だけでもよい）。組み立てたプロンプトを付けてエージェントを対話で起動し、終わったら形式チェックの結果と、今回足した・変えたシナリオを出し、台本の変更を commit する（下の「自動 commit」）。台本が無ければ新規作成、あれば追加・変更の流れになる |
 | `sakka prompt [--mode write\|detail\|consult\|migrate] [--scenario <id>] [--spike <id>] [--finding <id>]` | 組み立てたプロンプト（スキル＋このセッションでやること＋今の台本の要約＋仕様の本文）を標準出力に出す。テストとデバッグの入口。ほかのエージェントに貼り付けて使うこともできる |
 | `sakka install --target claude\|codex\|agy` | スキルをリポジトリに入れる |
-| `sakka summary [--since <git の ref>]` | 今回足した・変えたシナリオを、Daihon の仕様 21 章の形で 1 行ずつ出す（既定は `HEAD` と比べる。過去の時点は daihon-core の `Project::at_git_rev` で読む） |
+| `sakka summary [--since <git の ref>]` | 今回足した・変えたシナリオを、Daihon の仕様 21 章の形で 1 行ずつ出す。`--since` を省くと、いちばん新しい `sakka:` の commit の 1 つ前と比べる（直前の対話の差分。`sakka:` の commit が無ければ `HEAD`）。過去の時点は daihon-core の `Project::at_git_rev` で読む |
 | `sakka consult --spike <id>`／`sakka consult --finding <id>` | 先行調査の結果や発見を文脈に入れて、相談のモードで対話を起動する |
 | `sakka validate` | 形式チェックの結果を出す（`daihon validate` が無いときの代わり。エラーがあれば終了コード 1） |
 | `sakka add "<要望>" [--yes]` | 1 回の非対話の呼び出しで、一覧に 1 行足す案を出す。重複を検出し、確認のうえ書く（以前の `daihon register`・`daihon togaki` の後継。今の `daihon` からは外れ、代わりにこのコマンドを案内する）。使うペルソナがいない案は見送りの行にする |
 
 すべてのコマンドは `--root <リポジトリ>`（既定は今のディレクトリ）を受け付けます。台本ディレクトリは `.daihon.toml` の `script_dir`（既定 `daihon/`）です。
+
+### 自動 commit
+
+`sakka write`・`sakka consult`・`sakka add` は、締めで形式チェックのエラーが 0 件なら、台本の中身の変更だけを commit します（`sakka:` で始まるメッセージに、足した・変えた id が入る）。締めに commit の短い番号が出ます。
+
+- 台本のあるフォルダ（`.daihon.toml` のあるフォルダ）が git の管理下にない、または親のリポジトリで無視されているときは、そのフォルダで `git init` します。親のリポジトリの中の無視されていないフォルダなら、親のリポジトリに commit します。
+- 入るのは台本ディレクトリの中身だけです。`state/`（Kantoku と人が書く所）と台本ディレクトリの外のファイルは、変わっていても `git add` 済みでも入りません（一時的な index で commit を作り、ほかの `git add` 済みのものはそのまま残します）。`.daihon.toml` は、その回に Sakka が新しく作ったときだけ入ります。
+- 形式チェックにエラーがある・台本の中身が変わっていない・エージェントが正常に終わらなかった・`--no-commit` を付けた、のどれかなら commit しません（理由を締めに出します）。
+- 名義は git の設定のままです。名前かメールが設定されていなければ、`git init` だけをして commit せず、設定のしかたを出します。push はしません。
 
 プロンプトに入る「今の台本の要約」: 形式チェックの結果、ペルソナと承認の状態、一覧の行（グループ・補助行・導いた状態）、見送り、先行調査の結果（不可・条件つき可は相談が要ると示す）、未仕分けの発見、仕分けの要る仮想テストの穴（`daihon check … --fail --gap <仮想のチェック>` の記録。どの仮想のチェックが通り、実機のどのチェックが何の理由で落ちたか）、残っている `TODO(sakka)`。
 
@@ -110,6 +119,7 @@ src/context.rs                     daihon-core で台本を読み、今の台本
 src/prompt.rs                      プロンプトを組み立てる（モードごとの「このセッションでやること」）
 src/agent.rs                       エージェントの起動（差し替え口）
 src/summary.rs                     今回の差分（スナップショットか git の過去の時点と比べる）と形式チェックの表示
+src/autocommit.rs                  締めの自動 commit（台本の中身だけ。必要なら git init）と、いちばん新しい sakka: の commit を探す
 src/install.rs                     スキルを入れる
 src/add.rs                         sakka add
 tests/cli.rs                       統合テスト（偽のエージェントのシェルスクリプトを差す。本物のモデルは呼ばない）
