@@ -11,6 +11,7 @@ use sakka::install::{self, Target};
 use sakka::prompt::{self, Mode, Request};
 use sakka::summary::{self, Summary};
 use sakka::add;
+use sakka::autocommit::{self, RepoState, Skip};
 use daihon_core::Project;
 
 /// Sakka: ユーザーと対話しながら Daihon v2 の台本を書く。
@@ -39,10 +40,13 @@ enum Cmd {
         target: Target,
     },
     /// 今回足した・変えたシナリオを 1 行ずつ出す（仕様 21 章）。
+    ///
+    /// `--since` を省くと、いちばん新しい `sakka:` の commit の 1 つ前と比べる（直前の対話の差分）。
+    /// `sakka:` の commit が 1 つもなければ HEAD と比べる。
     Summary {
         /// 比べる相手（git の ref）。
-        #[arg(long, default_value = "HEAD")]
-        since: String,
+        #[arg(long)]
+        since: Option<String>,
     },
     /// 先行調査の結果や発見を文脈に入れて、相談のモードで対話を起動する。
     Consult {
@@ -74,6 +78,9 @@ struct AgentArg {
     /// 使うエージェント（省くと SAKKA_AGENT、なければ claude）。コマンドは SAKKA_AGENT_CMD で丸ごと差し替えられる。
     #[arg(long, value_enum)]
     agent: Option<AgentKind>,
+    /// この回は台本の変更を commit しない（既定では、形式チェックが通ると台本の中身の変更だけを commit する）。
+    #[arg(long)]
+    no_commit: bool,
 }
 
 #[derive(Debug, Args)]
@@ -106,12 +113,12 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<ExitCode> {
     let root = cli.root;
     match cli.command.unwrap_or(Cmd::Write(AgentArg::default())) {
-        Cmd::Write(a) => cmd_session(&root, a.agent, Request::default()),
+        Cmd::Write(a) => cmd_session(&root, &a, Request::default()),
         Cmd::Consult { spike, finding, agent } => {
             if spike.is_none() && finding.is_none() {
                 bail!("--spike <id> か --finding <id> を指定してください");
             }
-            cmd_session(&root, agent.agent, Request { mode: Some(Mode::Consult), scenario: None, spike, finding })
+            cmd_session(&root, &agent, Request { mode: Some(Mode::Consult), scenario: None, spike, finding })
         }
         Cmd::Prompt(p) => {
             let ws = Workspace::open(&root)?;
@@ -120,13 +127,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Install { target } => cmd_install(&root, target),
-        Cmd::Summary { since } => cmd_summary(&root, &since),
+        Cmd::Summary { since } => cmd_summary(&root, since.as_deref()),
         Cmd::Validate => {
             let ws = Workspace::open(&root)?;
             print!("{}", summary::render_validation(&ws));
             Ok(exit_for(&ws))
         }
-        Cmd::Add { request, yes, agent } => cmd_add(&root, &request, yes, agent.agent),
+        Cmd::Add { request, yes, agent } => cmd_add(&root, &request, yes, &agent),
     }
 }
 
@@ -138,11 +145,11 @@ fn exit_for(ws: &Workspace) -> ExitCode {
 }
 
 /// エージェントを対話で起動し、終わったら形式チェックと差分を出す（write・consult）。
-fn cmd_session(root: &Path, flag: Option<AgentKind>, req: Request) -> Result<ExitCode> {
-    let kind = AgentKind::resolve(flag)?;
+fn cmd_session(root: &Path, args: &AgentArg, req: Request) -> Result<ExitCode> {
+    let kind = AgentKind::resolve(args.agent)?;
     let ws = Workspace::open(root)?;
-    let dir = ws.script_dir();
-    let before = summary::snapshot(&ws.root, &dir);
+    let start = autocommit::Before::capture(&ws.root, &ws.script_dir());
+    let before = &start.snapshot;
     let text = prompt::build(&ws, &req)?;
     let template = agent::interactive_command(kind)?;
     eprintln!("Sakka: `{}` を起動します（モード: {}）。終わったら形式チェックと今回の差分を出します。", template[0], req.mode().as_str());
@@ -156,9 +163,9 @@ fn cmd_session(root: &Path, flag: Option<AgentKind>, req: Request) -> Result<Exi
     println!("── Sakka の締め ──");
     print!("{}", summary::render_validation(&after));
     if let Some(project) = after.v2() {
-        let old = Project::load_v2_or_empty(&before, &project.script.dir);
+        let old = Project::load_v2_or_empty(before, &project.script.dir);
         print!("{}", Summary::new(&old, project).render("対話の前と比べて"));
-        let changed = summary::state_changes(&before, &summary::snapshot(&after.root, &project.script.dir), &project.script.dir);
+        let changed = summary::state_changes(before, &summary::snapshot(&after.root, &project.script.dir), &project.script.dir);
         if !changed.is_empty() {
             println!("注意: Sakka が書かない場所（state/）が対話のあいだに変わりました。意図しない変更なら元に戻してください:");
             for c in changed {
@@ -166,7 +173,40 @@ fn cmd_session(root: &Path, flag: Option<AgentKind>, req: Request) -> Result<Exi
             }
         }
     }
-    Ok(exit_for(&after))
+    let skip = if args.no_commit {
+        Some(Skip::NoCommitFlag)
+    } else if !status.success() {
+        Some(Skip::AgentFailed)
+    } else {
+        None
+    };
+    let committed = commit_script(&after, &start, skip, req.mode().as_str());
+    Ok(if committed { exit_for(&after) } else { ExitCode::from(1) })
+}
+
+/// 締めの最後に、台本の中身の変更だけを commit する（`skip` があれば理由を出すだけ）。
+/// 戻り値は、commit を試して git が失敗したときだけ `false`。
+fn commit_script(after: &Workspace, start: &autocommit::Before, skip: Option<Skip>, mode: &str) -> bool {
+    let has_errors = after.project.as_ref().is_some_and(|p| p.report.errors() > 0);
+    let skip = skip.or(has_errors.then_some(Skip::ValidationErrors));
+    if let Some(skip) = skip {
+        println!("{}", skip.message());
+        return true;
+    }
+    // v2 の台本がない（書かなかった・v1 のまま）ときは、commit するものがない。
+    let Some(project) = after.v2() else { return true };
+    let include_config = !start.config_existed && after.has_config_file;
+    let session_old = Project::load_v2_or_empty(&start.snapshot, &project.script.dir);
+    match autocommit::commit(&after.root, &project.script.dir, project, Some(&session_old), include_config, mode) {
+        Ok(report) => {
+            print!("{}", report.render());
+            true
+        }
+        Err(e) => {
+            println!("台本の変更を commit できませんでした: {e:#}");
+            false
+        }
+    }
 }
 
 fn cmd_install(root: &Path, target: Target) -> Result<ExitCode> {
@@ -181,11 +221,34 @@ fn cmd_install(root: &Path, target: Target) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_summary(root: &Path, since: &str) -> Result<ExitCode> {
+fn cmd_summary(root: &Path, since: Option<&str>) -> Result<ExitCode> {
     let ws = Workspace::open(root)?;
     let Some(project) = ws.v2() else { bail!("`sakka summary` は v2 の台本があるリポジトリで使います") };
-    let old = Project::at_git_rev(&ws.root, since, &project.script.dir)?;
-    print!("{}", Summary::new(&old, project).render(&format!("{since} と比べて")));
+    let dir = &project.script.dir;
+    if let Some(since) = since {
+        let old = Project::at_git_rev(&ws.root, since, dir)?;
+        print!("{}", Summary::new(&old, project).render(&format!("{since} と比べて")));
+        return Ok(ExitCode::SUCCESS);
+    }
+    match autocommit::find_repo(&ws.root)? {
+        RepoState::Tracked { .. } => {}
+        RepoState::NotARepo => bail!("台本のフォルダが git の管理下にないので、比べる相手がありません（Sakka で書くと git を始めて commit します）"),
+        RepoState::IgnoredByParent { .. } => {
+            bail!("台本のフォルダは親のリポジトリで無視されていて、自分の git もないので、比べる相手がありません（Sakka で書くと git を始めて commit します）")
+        }
+    }
+    let (old, label) = match autocommit::last_sakka_commit(&ws.root)? {
+        Some((hash, true)) => {
+            let short = autocommit::short(&ws.root, &hash);
+            (Project::at_git_rev(&ws.root, &format!("{hash}^"), dir)?, format!("いちばん新しい sakka: の commit {short} の 1 つ前と比べて"))
+        }
+        Some((hash, false)) => {
+            let short = autocommit::short(&ws.root, &hash);
+            (Project::empty_v2(dir), format!("いちばん新しい sakka: の commit {short} より前は無いので、空の台本と比べて"))
+        }
+        None => (Project::at_git_rev(&ws.root, "HEAD", dir)?, "HEAD と比べて".to_string()),
+    };
+    print!("{}", Summary::new(&old, project).render(&label));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -200,9 +263,10 @@ fn confirm(question: &str) -> bool {
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes" | "はい")
 }
 
-fn cmd_add(root: &Path, request: &str, yes: bool, flag: Option<AgentKind>) -> Result<ExitCode> {
-    let kind = AgentKind::resolve(flag)?;
+fn cmd_add(root: &Path, request: &str, yes: bool, args: &AgentArg) -> Result<ExitCode> {
+    let kind = AgentKind::resolve(args.agent)?;
     let ws = Workspace::open(root)?;
+    let start = autocommit::Before::capture(&ws.root, &ws.script_dir());
     let Some(project) = ws.v2() else { bail!("`sakka add` は v2 の台本があるリポジトリで使います（新しく作るなら `sakka write`）") };
     let template = agent::oneshot_command(kind)?;
     let output = agent::run_oneshot(&template, &add::build_prompt(&ws, request), &ws.root)?;
@@ -223,5 +287,6 @@ fn cmd_add(root: &Path, request: &str, yes: bool, flag: Option<AgentKind>) -> Re
     print!("{}", add::write(&ws, project, &proposal)?);
     let after = Workspace::open(&ws.root)?;
     print!("{}", summary::render_validation(&after));
-    Ok(exit_for(&after))
+    let committed = commit_script(&after, &start, args.no_commit.then_some(Skip::NoCommitFlag), "add");
+    Ok(if committed { exit_for(&after) } else { ExitCode::from(1) })
 }

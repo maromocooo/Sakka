@@ -38,10 +38,22 @@ fn ceiling(root: &Path) -> String {
     root.parent().unwrap().to_string_lossy().into_owned()
 }
 
+/// テスト用の git の設定（名義だけ）。使う人の `~/.gitconfig`（名義・署名など）を拾わないように、
+/// `sakka` はいつもこれを `GIT_CONFIG_GLOBAL` にして動かす（名義なしを試すときは `/dev/null` で上書きする）。
+fn test_gitconfig() -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sakka-test.gitconfig");
+    fs::write(&path, "[user]\n\tname = sakka-test\n\temail = sakka-test@example.invalid\n[commit]\n\tgpgsign = false\n").unwrap();
+    path
+}
+
 fn sakka(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
     cmd.arg("--root").arg(root).args(args);
     cmd.env_remove("SAKKA_AGENT_CMD").env_remove("SAKKA_AGENT_ONESHOT_CMD").env_remove("SAKKA_AGENT");
+    for k in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        cmd.env_remove(k);
+    }
+    cmd.env("GIT_CONFIG_GLOBAL", test_gitconfig()).env("GIT_CONFIG_NOSYSTEM", "1");
     cmd.env("GIT_CEILING_DIRECTORIES", ceiling(root));
     for (k, v) in env {
         cmd.env(k, v);
@@ -67,6 +79,21 @@ fn git(root: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(st.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&st.stderr));
+}
+
+/// git を打って標準出力を返す（失敗したら落とす）。
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", test_gitconfig())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CEILING_DIRECTORIES", dir.parent().unwrap())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim_end().to_string()
 }
 
 fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
@@ -483,4 +510,207 @@ fn triaged_virtual_gap_is_not_listed() {
     let gaps = p.split("### 仮想テストの穴（仕分けが要る）").nth(1).unwrap().split("\n### ").next().unwrap().split("==========").next().unwrap();
     assert!(!gaps.contains("session-handoff"), "{gaps}");
     assert!(gaps.contains("- （なし）"), "{gaps}");
+}
+
+// ── 自動 commit（sakka-auto-commit） ──
+
+/// 偽のエージェント: 一覧の「## 見送り」の前に `$FAKE_ROW` を 1 行足す。`$FAKE_EXTRA` があれば続けて打つ。
+const FAKE_ADD_ROW_ENV: &str = r#"#!/bin/sh
+set -e
+FAKE_ROW="$FAKE_ROW" perl -0pi -e 's/\n## 見送り/\n$ENV{FAKE_ROW}\n\n## 見送り/' daihon/scenarios.md
+if [ -n "$FAKE_EXTRA" ]; then sh -c "$FAKE_EXTRA"; fi
+"#;
+
+fn add_row(root: &Path, agent: &Path, row: &str, extra: &str, args: &[&str]) -> Output {
+    let cmd = format!("sh {}", agent.display());
+    let mut all = vec!["write"];
+    all.extend_from_slice(args);
+    sakka(root, &all, &[("SAKKA_AGENT_CMD", &cmd), ("FAKE_ROW", row), ("FAKE_EXTRA", extra)])
+}
+
+const SESSION_TAG_ROW: &str = "+ session-tag [P3] @solo-dev: セッションに目印を付ける";
+
+#[test]
+fn write_starts_git_and_commits_only_script_content() {
+    let (tmp, root) = example_copy();
+    let agent = write_script(tmp.path(), "row.sh", FAKE_ADD_ROW_ENV);
+
+    // 1 回目: git でないフォルダ → そのフォルダで git を始めて commit する。
+    let o = add_row(&root, &agent, "- `session-rename` [P3] @solo-dev: セッションの名前を後から変える", "", &[]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "stdout: {out}\nstderr: {}", stderr(&o));
+    assert!(root.join(".git").is_dir());
+    assert_eq!(fs::canonicalize(git_out(&root, &["rev-parse", "--show-toplevel"])).unwrap(), fs::canonicalize(&root).unwrap());
+    assert!(out.contains("形式チェック（v2）: エラー 0 件、警告 2 件"), "{out}");
+    assert!(out.contains(SESSION_RENAME_ROW), "{out}");
+    assert!(out.contains("git を始めました"), "{out}");
+    let short = git_out(&root, &["rev-parse", "--short", "HEAD"]);
+    assert!(out.contains(&format!("commit しました: {short} ")), "{out}");
+    let subject = git_out(&root, &["log", "-1", "--format=%s / %an <%ae>"]);
+    assert!(subject.starts_with("sakka: session-rename"), "今回の id が先頭に来る: {subject}");
+    assert!(subject.ends_with("/ sakka-test <sakka-test@example.invalid>"), "{subject}");
+    let files = git_out(&root, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    assert!(files.lines().all(|f| f.starts_with("daihon/") && !f.starts_with("daihon/state/")), "{files}");
+    assert!(files.lines().any(|f| f == "daihon/scenarios.md"), "{files}");
+
+    // 2 回目: 状態と設定も書き換えて git add までする → 台本の中身だけが入る。
+    let extra = "echo >> daihon/state/approvals.json && echo >> .daihon.toml && git add daihon/state/approvals.json .daihon.toml";
+    let o = add_row(&root, &agent, "- `session-tag` [P3] @solo-dev: セッションに目印を付ける", extra, &[]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "stdout: {out}\nstderr: {}", stderr(&o));
+    assert_eq!(git_out(&root, &["rev-list", "--count", "HEAD"]), "2");
+    assert_eq!(git_out(&root, &["show", "--name-only", "--format=", "HEAD"]), "daihon/scenarios.md");
+    let subject = git_out(&root, &["log", "-1", "--format=%s"]);
+    assert!(subject.starts_with("sakka:") && subject.contains("session-tag"), "{subject}");
+    let st = git_out(&root, &["status", "--short"]);
+    assert!(st.lines().any(|l| l == "A  daihon/state/approvals.json"), "git add 済みのまま残る: {st}");
+    assert!(st.lines().any(|l| l == "A  .daihon.toml"), "{st}");
+    assert!(!st.contains("daihon/scenarios.md"), "commit したファイルは index もそろう: {st}");
+
+    // あとから: --since なしの summary は、いちばん新しい sakka: の commit の 1 つ前と比べる。
+    let o = sakka(&root, &["summary"], &[]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(out.contains("いちばん新しい sakka: の commit"), "{out}");
+    assert!(out.contains(SESSION_TAG_ROW), "{out}");
+    assert!(!out.contains("session-rename"), "{out}");
+
+    // 何も書かない回は commit しない（空の commit を作らない）。
+    let noop = write_script(tmp.path(), "noop.sh", "#!/bin/sh\nexit 0\n");
+    let o = sakka(&root, &["write"], &[("SAKKA_AGENT_CMD", &format!("sh {}", noop.display()))]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("今回足した・変えたシナリオ: 変更なし"));
+    assert!(stdout(&o).contains("commit しませんでした"));
+    assert_eq!(git_out(&root, &["rev-list", "--count", "HEAD"]), "2");
+}
+
+#[test]
+fn write_does_not_commit_with_errors_or_no_commit() {
+    let (tmp, root) = example_copy();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "base"]);
+
+    let broken = write_script(tmp.path(), "broken.sh", "#!/bin/sh\necho '- broken' >> daihon/scenarios.md\n");
+    let o = sakka(&root, &["write"], &[("SAKKA_AGENT_CMD", &format!("sh {}", broken.display()))]);
+    let out = stdout(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("形式チェックにエラーがあるので、commit しませんでした"), "{out}");
+    assert_eq!(git_out(&root, &["rev-list", "--count", "HEAD"]), "1");
+    git(&root, &["checkout", "-q", "--", "daihon/scenarios.md"]);
+
+    let agent = write_script(tmp.path(), "row.sh", FAKE_ADD_ROW_ENV);
+    let o = add_row(&root, &agent, "- `session-color` [P3] @solo-dev: セッションに色を付けて見分ける", "", &["--no-commit"]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("+ session-color [P3] @solo-dev: セッションに色を付けて見分ける"), "{out}");
+    assert!(out.contains("--no-commit が付いているので、commit しませんでした"), "{out}");
+    assert_eq!(git_out(&root, &["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(git_out(&root, &["status", "--short", "daihon/scenarios.md"]), " M daihon/scenarios.md");
+
+    // sakka: の commit が無ければ、summary は HEAD と比べる。
+    let out = stdout(&sakka(&root, &["summary"], &[]));
+    assert!(out.contains("今回足した・変えたシナリオ（HEAD と比べて）:"), "{out}");
+}
+
+#[test]
+fn write_without_identity_inits_but_does_not_commit() {
+    let (tmp, root) = example_copy();
+    let agent = write_script(tmp.path(), "row.sh", FAKE_ADD_ROW_ENV);
+    let cmd = format!("sh {}", agent.display());
+    let o = sakka(
+        &root,
+        &["write"],
+        &[("SAKKA_AGENT_CMD", &cmd), ("FAKE_ROW", "- `session-rename` [P3] @solo-dev: セッションの名前を後から変える"), ("GIT_CONFIG_GLOBAL", "/dev/null")],
+    );
+    let out = stdout(&o);
+    assert!(o.status.success(), "stdout: {out}\nstderr: {}", stderr(&o));
+    assert!(out.contains("git の名前とメールが設定されていないので、commit しませんでした"), "{out}");
+    assert!(out.contains("git config user.name") && out.contains("git config user.email"), "{out}");
+    assert!(root.join(".git").is_dir());
+    assert_eq!(git_out(&root, &["rev-list", "--all"]), "");
+}
+
+#[test]
+fn write_commits_config_only_when_sakka_created_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let agent = write_script(
+        tmp.path(),
+        "create.sh",
+        &format!("#!/bin/sh\nset -e\ncp -R {}/. .\nrm -rf daihon/state\n", fixture().display()),
+    );
+    let o = sakka(&root, &["write"], &[("SAKKA_AGENT_CMD", &format!("sh {}", agent.display()))]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "stdout: {out}\nstderr: {}", stderr(&o));
+    let files = git_out(&root, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    for f in [".daihon.toml", "daihon/spec.md", "daihon/scenarios.md"] {
+        assert!(files.lines().any(|l| l == f), "{f} が無い: {files}");
+    }
+    assert_eq!(git_out(&root, &["status", "--short"]), "");
+}
+
+#[test]
+fn ignored_folder_gets_its_own_repo_and_tracked_subfolder_commits_to_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = tmp.path().join("parent");
+    fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q"]);
+    fs::write(parent.join(".gitignore"), "ignored/\n").unwrap();
+    git(&parent, &["add", "-A"]);
+    git(&parent, &["commit", "-qm", "parent-base"]);
+    let agent = write_script(tmp.path(), "row.sh", FAKE_ADD_ROW_ENV);
+    let cmd = format!("sh {}", agent.display());
+    let ceiling = tmp.path().to_string_lossy().into_owned();
+    let row = "- `session-rename` [P3] @solo-dev: セッションの名前を後から変える";
+
+    // 親で無視されたフォルダ → そのフォルダで git を始める（親には commit しない）。
+    let ignored = parent.join("ignored/repo");
+    copy_dir(&fixture(), &ignored);
+    let o = sakka(&ignored, &["write"], &[("SAKKA_AGENT_CMD", &cmd), ("FAKE_ROW", row), ("GIT_CEILING_DIRECTORIES", &ceiling)]);
+    assert!(o.status.success(), "stdout: {}\nstderr: {}", stdout(&o), stderr(&o));
+    assert!(ignored.join(".git").is_dir());
+    assert_eq!(git_out(&parent, &["log", "-1", "--format=%s"]), "parent-base");
+
+    // 親で無視されていないフォルダ → 親のリポジトリに、そのフォルダの台本の中身だけを commit する。
+    let sub = parent.join("sub");
+    copy_dir(&fixture(), &sub);
+    let o = sakka(&sub, &["write"], &[("SAKKA_AGENT_CMD", &cmd), ("FAKE_ROW", row), ("GIT_CEILING_DIRECTORIES", &ceiling)]);
+    assert!(o.status.success(), "stdout: {}\nstderr: {}", stdout(&o), stderr(&o));
+    assert!(!sub.join(".git").exists());
+    assert!(git_out(&parent, &["log", "-1", "--format=%s"]).starts_with("sakka: session-rename"));
+    let files = git_out(&parent, &["show", "--name-only", "--format=", "HEAD"]);
+    assert!(files.lines().all(|f| f.starts_with("sub/daihon/") && !f.starts_with("sub/daihon/state/")), "{files}");
+}
+
+#[test]
+fn add_and_consult_commit_too() {
+    let (tmp, root) = example_copy();
+    let row = write_script(tmp.path(), "row.sh", FAKE_ADD_ROW_ENV);
+    let o = sakka(
+        &root,
+        &["consult", "--spike", "notify-permission"],
+        &[("SAKKA_AGENT_CMD", &format!("sh {}", row.display())), ("FAKE_ROW", "- `session-pin` [P3] @solo-dev: よく使うセッションを一覧の上に留める")],
+    );
+    let out = stdout(&o);
+    assert!(o.status.success(), "stdout: {out}\nstderr: {}", stderr(&o));
+    let short = git_out(&root, &["rev-parse", "--short", "HEAD"]);
+    assert!(out.contains(&short), "{out}");
+    assert!(git_out(&root, &["log", "-1", "--format=%s"]).contains("session-pin"));
+
+    let oneshot = write_script(
+        tmp.path(),
+        "oneshot.sh",
+        "#!/bin/sh\necho '{\"id\": \"session-note\", \"priority\": \"P3\", \"personas\": [\"solo-dev\"], \"summary\": \"セッションにひとことメモを残す\", \"group\": \"セッション\"}'\n",
+    );
+    let o = sakka(&root, &["add", "メモを残したい", "--yes"], &[("SAKKA_AGENT_ONESHOT_CMD", &format!("sh {}", oneshot.display()))]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "stdout: {out}\nstderr: {}", stderr(&o));
+    assert!(out.contains("+ session-note [P3] @solo-dev: セッションにひとことメモを残す"), "{out}");
+    let short = git_out(&root, &["rev-parse", "--short", "HEAD"]);
+    assert!(out.contains(&format!("commit しました: {short} ")), "{out}");
+    let subject = git_out(&root, &["log", "-1", "--format=%s"]);
+    assert!(subject.starts_with("sakka: session-note"), "{subject}");
+    assert_eq!(git_out(&root, &["rev-list", "--count", "HEAD"]), "2");
 }

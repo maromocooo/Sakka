@@ -4,6 +4,7 @@
 
 pub mod add;
 pub mod agent;
+pub mod autocommit;
 pub mod context;
 pub mod install;
 pub mod prompt;
