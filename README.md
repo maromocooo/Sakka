@@ -1,5 +1,7 @@
 # Sakka
 
+[![CI](https://github.com/maromocooo/Sakka/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/maromocooo/Sakka/actions/workflows/ci.yml)
+
 Sakka（作家）は、ユーザーと対話しながら [Daihon](https://github.com/maromocooo/Daihon) v2 形式の台本を書き上げるエージェントです。
 [Gekidan](https://github.com/maromocooo/Gekidan) エコシステム（Daihon・Sakka・Kantoku・Yakusha）の一部です。
 
