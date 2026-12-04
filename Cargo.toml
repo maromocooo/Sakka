@@ -2,6 +2,7 @@
 name = "sakka"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
 description = "対話で Daihon v2 の台本を書くスキルと、それを呼ぶ CLI"
 repository = "https://github.com/maromocooo/Sakka"
 

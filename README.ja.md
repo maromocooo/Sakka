@@ -138,3 +138,12 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 対話そのものの質は自動では確かめません。決定的に確かめられること（プロンプトに何が入るか、install の結果、偽のエージェントが台本を書いたあとの形式チェックと差分、`add` の重複の検出と書き込み）をテストしています。
+
+## ライセンス
+
+次のどちらかのライセンスを選んで使えます。
+
+- MIT License（[LICENSE-MIT](LICENSE-MIT)）
+- Apache License, Version 2.0（[LICENSE-APACHE](LICENSE-APACHE)）
+
+とくに断りがない限り、このプロジェクトに取り込まれることを意図して送られた貢献（Apache-2.0 のライセンスで定めるもの）は、追加の条件なしに、上の 2 つのライセンスの両方で提供されるものとします。
