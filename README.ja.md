@@ -43,6 +43,8 @@ sakka install --target agy      # .agents/skills/sakka/ に入れる（agy）
 
 ## CLI の使い方
 
+Rust / Cargo の 1.89 以上が要ります（`rust-version = "1.89"`、edition 2024）。
+
 ```bash
 cargo install --path .           # このリポジトリから入れる
 ```
