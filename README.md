@@ -65,6 +65,8 @@ At the end, `sakka write`, `sakka consult` and `sakka add` commit only the chang
 
 - When the folder with the script (the folder with `.daihon.toml`) is not under Git, or is ignored by its parent repository, Sakka runs `git init` in that folder. When it is a folder of a parent repository that is not ignored, Sakka commits to the parent repository.
 - Only the contents of the script directory are committed. `state/` (written by Kantoku and people) and files outside the script directory are never included, even when they changed or were already added with `git add` (the commit is made with a temporary index, and anything else you added with `git add` stays as it is). `.daihon.toml` is included only when Sakka created it in that session.
+- The `.gitignore` in the folder with the script (setting up a script adds `.daihon/` to it) goes into the same commit as the script's changes only when it did not exist before the dialogue, or existed with no uncommitted changes. When it already had uncommitted changes before the dialogue, it is left out so that your own changes are not committed.
+- Sakka's skill folder (`.claude/skills/sakka/` or `.agents/skills/sakka/`) is never committed. While Git neither tracks nor ignores it, one line at the end tells you to commit it if your team shares the same skill, or to add it to `.gitignore` if each person installs their own.
 - Nothing is committed when validation has errors, the script's contents did not change, the agent did not end normally, or `--no-commit` was given (the reason is printed at the end).
 - The author is taken from your Git settings. When the name or the email is not set, Sakka only runs `git init`, does not commit, and prints how to set them. It never pushes.
 

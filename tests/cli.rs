@@ -714,3 +714,82 @@ fn add_and_consult_commit_too() {
     assert!(subject.starts_with("sakka: session-note"), "{subject}");
     assert_eq!(git_out(&root, &["rev-list", "--count", "HEAD"]), "2");
 }
+
+/// 偽のエージェント: 台本の準備（`.daihon.toml`・`.gitignore` への `.daihon/`）をしてから、見本の台本を写す。
+fn setup_agent(dir: &Path) -> PathBuf {
+    write_script(
+        dir,
+        "setup.sh",
+        &format!(
+            "#!/bin/sh\nset -e\n[ -f .daihon.toml ] || cp {fx}/.daihon.toml .\nprintf '.daihon/\\n' >> .gitignore\nmkdir -p daihon\ncp -R {fx}/daihon/. daihon/\nrm -rf daihon/state\n",
+            fx = fixture().display()
+        ),
+    )
+}
+
+const SKILL_NOTICE: &str = "Sakka のスキルのフォルダ .claude/skills/sakka/";
+
+#[test]
+fn write_in_empty_repo_commits_gitignore_and_tells_about_skill_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    assert!(sakka(&root, &["install", "--target", "claude"], &[]).status.success());
+    let agent = setup_agent(tmp.path());
+    let o = sakka(&root, &["write"], &[("SAKKA_AGENT_CMD", &format!("sh {}", agent.display()))]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "stdout: {out}\nstderr: {}", stderr(&o));
+    let files = git_out(&root, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    for f in [".gitignore", ".daihon.toml", "daihon/spec.md"] {
+        assert!(files.lines().any(|l| l == f), "{f} が無い: {files}");
+    }
+    assert!(!files.lines().any(|l| l.starts_with(".claude/") || l.starts_with("daihon/state/")), "{files}");
+    let st = git_out(&root, &["status", "--short", "--untracked-files=all"]);
+    assert!(st.lines().all(|l| l.starts_with("?? .claude/")), "{st}");
+    let notice = out.lines().find(|l| l.contains(SKILL_NOTICE)).unwrap_or_else(|| panic!("{out}"));
+    assert!(notice.contains("commit") && notice.contains(".gitignore"), "{notice}");
+
+    // スキルのフォルダを無視したら、知らせは出ない。対話のコマンドには最後の引数にプロンプトが足されるので、`sh -c '...'` で包む（足された引数は `$0` になる）。
+    fs::write(root.join(".gitignore"), ".daihon/\n.claude/\n").unwrap();
+    git(&root, &["add", ".gitignore"]);
+    git(&root, &["commit", "-qm", "ignore-skill"]);
+    let scenarios = fs::read_to_string(root.join("daihon/scenarios.md")).unwrap();
+    let new = tmp.path().join("new.md");
+    fs::write(&new, scenarios.replace("\n## 見送り", "\n- `session-rename` [P3] @solo-dev: セッションの名前を後から変える\n\n## 見送り")).unwrap();
+    let o = sakka(&root, &["write"], &[("SAKKA_AGENT_CMD", &format!("sh -c 'cp {} daihon/scenarios.md'", new.display()))]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "stdout: {out}\nstderr: {}", stderr(&o));
+    assert!(!out.contains(".claude/skills/sakka"), "{out}");
+    let subject = git_out(&root, &["log", "-1", "--format=%s"]);
+    assert!(subject.starts_with("sakka:") && subject.contains("session-rename"), "{subject}");
+}
+
+#[test]
+fn gitignore_with_uncommitted_changes_is_left_out_and_clean_one_goes_in() {
+    for dirty in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        git(&root, &["add", ".gitignore"]);
+        git(&root, &["commit", "-qm", "base"]);
+        if dirty {
+            fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
+        }
+        let agent = setup_agent(tmp.path());
+        let o = sakka(&root, &["write"], &[("SAKKA_AGENT_CMD", &format!("sh {}", agent.display()))]);
+        assert!(o.status.success(), "stdout: {}\nstderr: {}", stdout(&o), stderr(&o));
+        let files = git_out(&root, &["show", "--name-only", "--format=", "HEAD"]);
+        assert!(files.lines().any(|l| l == "daihon/spec.md"), "{files}");
+        if dirty {
+            assert!(!files.lines().any(|l| l == ".gitignore"), "{files}");
+            assert!(git_out(&root, &["diff", ".gitignore"]).lines().any(|l| l == "+*.log"));
+        } else {
+            assert!(files.lines().any(|l| l == ".gitignore"), "{files}");
+            assert_eq!(git_out(&root, &["show", "HEAD:.gitignore"]), "target/\n.daihon/");
+            assert_eq!(git_out(&root, &["status", "--short", ".gitignore"]), "");
+        }
+    }
+}

@@ -181,6 +181,7 @@ fn cmd_session(root: &Path, args: &AgentArg, req: Request) -> Result<ExitCode> {
         None
     };
     let committed = commit_script(&after, &start, skip, req.mode().as_str());
+    print_skill_dir_notices(&after);
     Ok(if committed { exit_for(&after) } else { ExitCode::from(1) })
 }
 
@@ -197,7 +198,7 @@ fn commit_script(after: &Workspace, start: &autocommit::Before, skip: Option<Ski
     let Some(project) = after.v2() else { return true };
     let include_config = !start.config_existed && after.has_config_file;
     let session_old = Project::load_v2_or_empty(&start.snapshot, &project.script.dir);
-    match autocommit::commit(&after.root, &project.script.dir, project, Some(&session_old), include_config, mode) {
+    match autocommit::commit(&after.root, &project.script.dir, project, Some(&session_old), include_config, start.gitignore_clean, mode) {
         Ok(report) => {
             print!("{}", report.render());
             true
@@ -206,6 +207,13 @@ fn commit_script(after: &Workspace, start: &autocommit::Before, skip: Option<Ski
             println!("台本の変更を commit できませんでした: {e:#}");
             false
         }
+    }
+}
+
+/// 締めの最後に、Sakka のスキルのフォルダが追跡も無視もされていなければ、どうするかを 1 行で出す。
+fn print_skill_dir_notices(after: &Workspace) {
+    for line in autocommit::skill_dir_notices(&after.root) {
+        println!("{line}");
     }
 }
 
@@ -288,5 +296,6 @@ fn cmd_add(root: &Path, request: &str, yes: bool, args: &AgentArg) -> Result<Exi
     let after = Workspace::open(&ws.root)?;
     print!("{}", summary::render_validation(&after));
     let committed = commit_script(&after, &start, args.no_commit.then_some(Skip::NoCommitFlag), "add");
+    print_skill_dir_notices(&after);
     Ok(if committed { exit_for(&after) } else { ExitCode::from(1) })
 }
