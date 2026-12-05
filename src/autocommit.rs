@@ -4,6 +4,8 @@
 //!   無視されているときは、そのフォルダで `git init` する。
 //! - commit に入るのは台本ディレクトリの中身だけ（`state/` は入れない）。`.daihon.toml` は、その回に
 //!   Sakka が新しく作ったときだけ入れる。
+//! - 台本のあるフォルダの `.gitignore`（台本の準備で `.daihon/` が足される）は、対話の前に無かったか、
+//!   あっても commit していない変更が無かったときだけ入れる（利用者の変更は commit しない。write-no-leftovers）。
 //! - エージェントが `git add` していても、ほかのファイルは入らないように、一時的な index で commit を作る。
 //!   ふだんの index は、commit したファイルだけを HEAD にそろえる（ほかの `git add` 済みのものはそのまま）。
 //! - 名義は git の設定のまま。名前かメールがなければ commit しない。push はしない。
@@ -31,6 +33,8 @@ pub struct Before {
     pub config_existed: bool,
     /// 台本ディレクトリと `.daihon.toml` の写し（今回足した・変えたものを出す・commit の 1 行目の並びに使う）。
     pub snapshot: MemSource,
+    /// `.gitignore` を commit に入れてよいか（対話の前に無かったか、commit していない変更が無かった）。
+    pub gitignore_clean: bool,
 }
 
 impl Before {
@@ -38,8 +42,69 @@ impl Before {
         Self {
             config_existed: root.join(daihon_core::config::CONFIG_FILE).exists(),
             snapshot: crate::summary::snapshot(root, script_dir),
+            gitignore_clean: gitignore_clean(root),
         }
     }
+}
+
+/// 無視の設定のファイルの名前。
+pub const GITIGNORE: &str = ".gitignore";
+
+/// `root` の `.gitignore` に、commit していない変更が無いか（ファイルが無ければ `true`）。
+///
+/// 追跡していない `.gitignore`・HEAD や index と違う `.gitignore`・git の管理下にないフォルダの `.gitignore` は、
+/// 利用者の変更とみなして `false`。
+fn gitignore_clean(root: &Path) -> bool {
+    if !root.join(GITIGNORE).exists() {
+        return true;
+    }
+    let Ok(RepoState::Tracked { .. }) = find_repo(root) else { return false };
+    let Ok(out) = git(root).args(["status", "--porcelain", "--untracked-files=all", "--", GITIGNORE]).output() else {
+        return false;
+    };
+    out.status.success() && out.stdout.is_empty() && is_tracked(root, GITIGNORE)
+}
+
+/// `rel`（`root` からの相対）が index で追跡されているか。
+fn is_tracked(root: &Path, rel: &str) -> bool {
+    git(root)
+        .args(["ls-files", "--error-unmatch", "--"])
+        .arg(rel)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// `rel`（`root` からの相対）が git で無視されているか。
+fn is_ignored(root: &Path, rel: &str) -> bool {
+    git(root).args(["check-ignore", "-q", "--"]).arg(rel).status().is_ok_and(|s| s.success())
+}
+
+/// Sakka のスキルのフォルダ（`sakka install` の置き場所）。
+pub const SKILL_DIRS: [&str; 2] = [".claude/skills/sakka", ".agents/skills/sakka"];
+
+/// 締めの 1 行: Sakka のスキルのフォルダが、git で追跡も無視もされていなければ、どうするかを知らせる。
+///
+/// 追跡していない（無視もされていない）ファイルが 1 つでもあるフォルダだけを出す。
+/// commit 済みか、`.gitignore` で無視されていれば出さない。台本のフォルダが git の管理下になければ出さない。
+pub fn skill_dir_notices(root: &Path) -> Vec<String> {
+    if !matches!(find_repo(root), Ok(RepoState::Tracked { .. })) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for dir in SKILL_DIRS {
+        if !root.join(dir).is_dir() {
+            continue;
+        }
+        let Ok(st) = git(root).args(["status", "--porcelain", "--untracked-files=all", "--"]).arg(dir).output() else {
+            continue;
+        };
+        if st.status.success() && String::from_utf8_lossy(&st.stdout).lines().any(|l| l.starts_with("??")) {
+            out.push(format!(
+                "Sakka のスキルのフォルダ {dir}/ は、まだ git で追跡も無視もされていません。チームで同じスキルを使うなら commit し、各自で入れるなら .gitignore に足してください。"
+            ));
+        }
+    }
+    out
 }
 
 /// commit しなかった理由（commit の前に分かるもの）。
@@ -256,13 +321,15 @@ impl Drop for TempIndex {
 ///
 /// `root` は台本のあるフォルダ（正規化済み）、`script_dir` は台本ディレクトリ（`root` からの相対）、
 /// `new` は今の台本、`session_old` は対話の前の台本（メッセージの id の並びに使う）、
-/// `include_config` は `.daihon.toml` を入れるか（その回に Sakka が作ったときだけ）。
+/// `include_config` は `.daihon.toml` を入れるか（その回に Sakka が作ったときだけ）、
+/// `include_gitignore` は `.gitignore` を入れるか（対話の前に、commit していない変更が無かったときだけ）。
 pub fn commit(
     root: &Path,
     script_dir: &str,
     new: &Project,
     session_old: Option<&Project>,
     include_config: bool,
+    include_gitignore: bool,
     mode: &str,
 ) -> Result<Report> {
     let (top, prefix, initialized) = ensure_repo(root)?;
@@ -308,6 +375,9 @@ pub fn commit(
     let mut specs = vec![format!(":(top,literal){dir}"), format!(":(top,literal,exclude){dir}/state")];
     if include_config && root.join(daihon_core::config::CONFIG_FILE).is_file() {
         specs.push(format!(":(top,literal){prefix}{}", daihon_core::config::CONFIG_FILE));
+    }
+    if include_gitignore && root.join(GITIGNORE).is_file() && !is_ignored(root, GITIGNORE) {
+        specs.push(format!(":(top,literal){prefix}{GITIGNORE}"));
     }
     let mut add = with_index(&["add", "-A", "--"]);
     add.args(&specs);
