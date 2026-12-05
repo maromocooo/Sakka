@@ -291,6 +291,110 @@ fn write_warns_when_agent_touches_state() {
     assert!(out.contains("daihon/state/approvals.json"));
 }
 
+/// 偽のエージェントの頭に置く、人の口（`daihon check` など）の代わり: ファイルを書いたあとに、
+/// daihon-core の `human_log::note_human_write` と同じ形で、人の記録の控えに 1 行足す。
+const NOTE_HUMAN: &str = r#"#!/bin/sh
+set -e
+note() {
+  f="$(pwd -P)/$1"
+  h=$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)
+  g=$(git rev-parse --absolute-git-dir)
+  mkdir -p "$g/daihon"
+  printf 'sha256:%s\t%s\n' "$h" "$f" >> "$g/daihon/human-records.log"
+}
+"#;
+
+const STATE_WARN: &str = "注意: Sakka が書かない場所（state/）が対話のあいだに変わりました。意図しない変更なら元に戻してください:";
+
+/// 締めの出力から、`head` を含む行のすぐ後に続く、半角空白 2 つで始まる行（の中身）を集める。
+fn block_after(out: &str, head: &str) -> Vec<String> {
+    out.lines()
+        .skip_while(|l| !l.contains(head))
+        .skip(1)
+        .take_while(|l| l.starts_with("  "))
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+/// 偽のエージェント（`NOTE_HUMAN` の続き）で `sakka write --no-commit` を回す（git の管理下で）。
+fn write_with_state_agent(body: &str) -> String {
+    let (tmp, root) = example_copy();
+    git(&root, &["init", "-q"]);
+    let agent = write_script(tmp.path(), "state.sh", &format!("{NOTE_HUMAN}{body}"));
+    let o = sakka(&root, &["write", "--no-commit"], &[("SAKKA_AGENT_CMD", &format!("sh {}", agent.display()))]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "stdout: {out}\nstderr: {}", stderr(&o));
+    out
+}
+
+const HUMAN_HEAD: &str = "人の記録が対話のあいだにありました";
+
+#[test]
+fn write_does_not_warn_about_human_records() {
+    let out = write_with_state_agent(
+        "echo >> daihon/state/scenarios/done-notify.json\nnote daihon/state/scenarios/done-notify.json\n\
+         echo >> daihon/state/approvals.json\nnote daihon/state/approvals.json\n",
+    );
+    assert!(!out.contains("Sakka が書かない場所"), "{out}");
+    assert_eq!(
+        block_after(&out, HUMAN_HEAD),
+        vec!["daihon/state/approvals.json".to_string(), "daihon/state/scenarios/done-notify.json".to_string()],
+        "{out}"
+    );
+}
+
+#[test]
+fn write_warns_only_about_non_human_state_changes() {
+    let out = write_with_state_agent(
+        "echo >> daihon/state/scenarios/done-notify.json\nnote daihon/state/scenarios/done-notify.json\n\
+         echo >> daihon/state/approvals.json\n",
+    );
+    assert_eq!(block_after(&out, STATE_WARN), vec!["daihon/state/approvals.json".to_string()], "{out}");
+    assert_eq!(block_after(&out, HUMAN_HEAD), vec!["daihon/state/scenarios/done-notify.json".to_string()], "{out}");
+}
+
+#[test]
+fn write_tells_human_records_by_the_log_not_the_content() {
+    // 中身に by: human があっても、控えが無ければ人の記録ではない
+    let out = write_with_state_agent(
+        "sed 's/\"by\": *\"[a-z]*\"/\"by\": \"human\"/' daihon/state/scenarios/done-notify.json > x.tmp\n\
+         printf '\\n' >> x.tmp\nmv x.tmp daihon/state/scenarios/done-notify.json\n",
+    );
+    assert_eq!(block_after(&out, STATE_WARN), vec!["daihon/state/scenarios/done-notify.json".to_string()], "{out}");
+    assert!(!out.contains(HUMAN_HEAD), "{out}");
+}
+
+#[test]
+fn write_warns_when_human_record_is_rewritten_afterwards() {
+    let out = write_with_state_agent(
+        "echo >> daihon/state/scenarios/done-notify.json\nnote daihon/state/scenarios/done-notify.json\n\
+         echo >> daihon/state/scenarios/done-notify.json\n",
+    );
+    assert_eq!(block_after(&out, STATE_WARN), vec!["daihon/state/scenarios/done-notify.json".to_string()], "{out}");
+    assert!(!out.contains(HUMAN_HEAD), "{out}");
+}
+
+#[test]
+fn write_ignores_human_log_lines_from_before_the_session() {
+    // 対話の前に控えた中身と同じものを、対話のあいだに控えなしで置いても人の記録ではない
+    let (tmp, root) = example_copy();
+    git(&root, &["init", "-q"]);
+    let f = root.join("daihon/state/approvals.json");
+    let orig = fs::read_to_string(&f).unwrap();
+    let pre = write_script(tmp.path(), "pre.sh", &format!("{NOTE_HUMAN}echo >> daihon/state/approvals.json\nnote daihon/state/approvals.json\n"));
+    assert!(Command::new("sh").arg(&pre).current_dir(&root).env("GIT_CEILING_DIRECTORIES", ceiling(&root)).status().unwrap().success());
+    let noted = fs::read_to_string(&f).unwrap();
+    fs::write(&f, &orig).unwrap();
+    let copy = tmp.path().join("noted.json");
+    fs::write(&copy, &noted).unwrap();
+    let agent = write_script(tmp.path(), "agent.sh", &format!("#!/bin/sh\ncp {} daihon/state/approvals.json\n", copy.display()));
+    let o = sakka(&root, &["write", "--no-commit"], &[("SAKKA_AGENT_CMD", &format!("sh {}", agent.display()))]);
+    let out = stdout(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(block_after(&out, STATE_WARN), vec!["daihon/state/approvals.json".to_string()], "{out}");
+    assert!(!out.contains(HUMAN_HEAD), "{out}");
+}
+
 #[test]
 fn write_in_empty_repo_creates_script_and_asks_for_persona_approval() {
     let tmp = tempfile::tempdir().unwrap();

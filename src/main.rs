@@ -163,6 +163,7 @@ fn cmd_session(root: &Path, args: &AgentArg, req: Request) -> Result<ExitCode> {
     let ws = Workspace::open(root)?;
     let start = autocommit::Before::capture(&ws.root, &ws.script_dir());
     let before = &start.snapshot;
+    let human_mark = summary::HumanLogMark::capture(&ws.root);
     let text = prompt::build(&ws, &req)?;
     let template = agent::interactive_command(kind)?;
     eprintln!("Sakka: `{}` を起動します（モード: {}）。終わったら形式チェックと今回の差分を出します。", template[0], req.mode().as_str());
@@ -179,9 +180,16 @@ fn cmd_session(root: &Path, args: &AgentArg, req: Request) -> Result<ExitCode> {
         let old = Project::load_v2_or_empty(before, &project.script.dir);
         print!("{}", Summary::new(&old, project).render("対話の前と比べて"));
         let changed = summary::state_changes(before, &summary::snapshot(&after.root, &project.script.dir), &project.script.dir);
-        if !changed.is_empty() {
+        let (human, other) = summary::split_human_records(&after.root, &human_mark, changed);
+        if !other.is_empty() {
             println!("注意: Sakka が書かない場所（state/）が対話のあいだに変わりました。意図しない変更なら元に戻してください:");
-            for c in changed {
+            for c in other {
+                println!("  {c}");
+            }
+        }
+        if !human.is_empty() {
+            println!("人の記録が対話のあいだにありました（daihon check・daihon approve・ページのボタン。戻さなくてかまいません）:");
+            for c in human {
                 println!("  {c}");
             }
         }

@@ -107,3 +107,42 @@ pub fn state_changes(before: &MemSource, after: &MemSource, script_dir: &str) ->
     let keys: BTreeSet<&String> = before.files.keys().chain(after.files.keys()).filter(|k| k.starts_with(&prefix)).collect();
     keys.into_iter().filter(|k| before.files.get(*k) != after.files.get(*k)).cloned().collect()
 }
+
+/// 人の記録の控え（daihon-core の [`daihon_core::human_log`]）の場所と、対話の前の長さ。
+/// `sakka write` は対話の前にこれを控え、締めで [`split_human_records`] に渡す。
+#[derive(Debug, Clone, Default)]
+pub struct HumanLogMark {
+    log: Option<std::path::PathBuf>,
+    since: u64,
+}
+
+impl HumanLogMark {
+    /// `root` を含む git の管理フォルダの控えの、いまの長さを控える（git の管理下にないときは控えなし）。
+    pub fn capture(root: &Path) -> Self {
+        let log = human_log_file(root);
+        let since = log.as_deref().map(daihon_core::human_log::human_log_len).unwrap_or(0);
+        Self { log, since }
+    }
+}
+
+fn human_log_file(root: &Path) -> Option<std::path::PathBuf> {
+    daihon_core::human_log::git_dir_for(root).map(|g| g.join(daihon_core::human_log::HUMAN_LOG_NAME))
+}
+
+/// 対話のあいだに変わった `state/` のファイル（`root` からの相対パス）を、人の記録（人の口が対話の
+/// あいだに控えに足し、そのあと誰も書き換えていないもの）と、それ以外に分ける。見分けは控えだけで行い、
+/// 記録の中身（`by: human` など）は見ない。戻り値は `(人の記録, それ以外)`。
+pub fn split_human_records(root: &Path, mark: &HumanLogMark, changed: Vec<String>) -> (Vec<String>, Vec<String>) {
+    // 対話の前は git の管理下になかったときは、控えの頭から数える。
+    let (log, since) = match &mark.log {
+        Some(log) => (Some(log.clone()), mark.since),
+        None => (human_log_file(root), 0),
+    };
+    let Some(log) = log else { return (Vec::new(), changed) };
+    let abs: Vec<std::path::PathBuf> = changed.iter().map(|c| root.join(c)).collect();
+    let human: BTreeSet<std::path::PathBuf> = daihon_core::human_log::human_written(&log, since, &abs).into_iter().collect();
+    changed.into_iter().zip(abs).fold((Vec::new(), Vec::new()), |(mut h, mut o), (rel, abs)| {
+        if human.contains(&abs) { h.push(rel) } else { o.push(rel) }
+        (h, o)
+    })
+}
