@@ -379,6 +379,24 @@ fn summary_since_git_ref() {
 }
 
 #[test]
+fn summary_without_commits_compares_with_empty() {
+    let (_tmp, root) = example_copy();
+    git(&root, &["init", "-q"]);
+    for args in [&["summary"][..], &["summary", "--since", "HEAD"][..]] {
+        let o = sakka(&root, args, &[]);
+        let out = stdout(&o);
+        assert!(o.status.success(), "{args:?}: {}", stderr(&o));
+        assert!(out.contains("commit がまだ無いので、空の台本と比べて"), "{out}");
+        assert!(out.lines().any(|l| l.starts_with("+ session-start ")), "{out}");
+        assert!(out.lines().any(|l| l.starts_with("+ session-archive ")), "{out}");
+    }
+    let o = sakka(&root, &["summary", "--since", "no-such-ref"], &[]);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("no-such-ref"));
+    assert!(!stdout(&o).lines().any(|l| l.starts_with("+ ")));
+}
+
+#[test]
 fn validate_reports_counts() {
     let o = sakka(&fixture(), &["validate"], &[]);
     assert!(o.status.success());
