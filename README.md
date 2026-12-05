@@ -56,6 +56,7 @@ cargo install --path .           # install from this repository
 | `sakka consult --spike <id>` / `sakka consult --finding <id>` | Starts a dialogue in consultation mode with the spike result or the finding in its context |
 | `sakka validate` | Prints the validation result (a substitute when `daihon validate` is not available; exit code 1 on errors) |
 | `sakka add "<request>" [--yes]` | With one non-interactive call, proposes one line to add to the list. It detects duplicates and writes after you confirm (the successor of the old `daihon register` and `daihon togaki`, which the current `daihon` no longer has and which now point to this command). A proposal without a persona who uses it becomes a declined line |
+| `sakka build-info [--json]` | The commit and source hash the binary was built from, compared with the source now (see "Build information"; `SAKKA_BUILD_SOURCE` points it at another folder) |
 
 Every command accepts `--root <repo>` (the current directory by default). The script directory is `script_dir` in `.daihon.toml` (`daihon/` by default).
 
@@ -81,6 +82,14 @@ sakka prompt --root ~/Gekidan/Daihon/examples/v2 --spike notify-permission
 sakka summary --root ~/Gekidan --since HEAD~3
 sakka write --root path/to/product                              # start a dialogue in Claude Code
 ```
+
+## Build information
+
+`sakka build-info [--json]` prints the commit the binary was built from (unknown without git), the source folder it was built from (the whole repository, with the skill texts under `skills/`), the source hash then, the source hash now, and whether the source now is the same, different or cannot be compared (the text output is in Japanese). It has the same shape as `kantoku build-info`, so Kantoku's fix loop can tell a stale binary before its verdict.
+
+- `--json` prints one object with exactly `name` (`sakka`), `version` (the same as `sakka --version`, which stays one line `sakka <version>`), `commit` (40 hex digits or `null`), `source`, `source_hash` (`sha256:` and 64 hex digits), `source_hash_now` (same form or `null`) and `source_check` (`same` / `different` / `unknown`); the exit code is 0.
+- The source hash covers the path (relative to the source folder) and the contents of every file in the source folder except `.git`, `target/` and what git ignores (outside git: every file except `.git` and `target/`), `.rs` or not — never file times or permissions — so a merge, a branch switch or a stash that only changes times keeps it `same`. Every rebuild puts the hash of the source it was built from into the binary, also when only non-`.rs` files changed — for example only a skill text under `skills/`, which the binary embeds.
+- `SAKKA_BUILD_SOURCE=<folder>` makes `sakka build-info` compare that folder as the source now; `source` shows it. When the folder does not exist, `source_check` is `unknown`, `source_hash_now` is `null` and the exit code stays 0.
 
 ## Replacing the agent
 
@@ -128,6 +137,7 @@ src/summary.rs                     the difference of this session (against a sna
 src/autocommit.rs                  the automatic commit at the end (script contents only; git init if needed) and finding the newest sakka: commit
 src/install.rs                     installs the skill
 src/add.rs                         sakka add
+src/build_info.rs, src/source_hash.rs, build.rs   sakka build-info (the build script puts the commit and source hash into the binary)
 tests/cli.rs                       integration tests (with fake agents as shell scripts; no real model is called)
 tests/fixtures/example-v2/         a copy of Daihon's examples/v2
 ```

@@ -14,6 +14,9 @@ use sakka::add;
 use sakka::autocommit::{self, RepoState, Skip};
 use daihon_core::Project;
 
+mod build_info;
+mod source_hash;
+
 /// Sakka: ユーザーと対話しながら Daihon v2 の台本を書く。
 ///
 /// サブコマンドを省くと `write` になる。
@@ -70,6 +73,12 @@ enum Cmd {
         yes: bool,
         #[command(flatten)]
         agent: AgentArg,
+    },
+    /// 実行ファイルを作ったときの commit とソースのハッシュを出し、いまのソースと同じかを比べる（SAKKA_BUILD_SOURCE で比べる場所を差し替えられる）。
+    BuildInfo {
+        /// 1 つの JSON のオブジェクトで出す（name・version・commit・source・source_hash・source_hash_now・source_check）。
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -134,6 +143,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(exit_for(&ws))
         }
         Cmd::Add { request, yes, agent } => cmd_add(&root, &request, yes, &agent),
+        Cmd::BuildInfo { json } => {
+            build_info::run(json);
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
