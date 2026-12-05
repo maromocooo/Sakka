@@ -125,6 +125,38 @@ SAKKA_AGENT_CMD="sh ./fake-agent.sh" sakka write --root /tmp/repo
 SAKKA_AGENT_CMD="my-agent --instructions-file {prompt_file}" sakka write
 ```
 
+### Running without a dialogue (commands to allow)
+
+When you run Sakka once without a dialogue (an agent started with a fixed set of allowed commands), allow the agent the commands below. Without them, the agent asks for permission that nobody is there to give, and stops waiting. These are the commands the skill and the prompt tell the agent to run, plus read-only git:
+
+- `daihon status`
+- `daihon validate`
+- `daihon diff` (for example `daihon diff --since HEAD`)
+- `daihon spec`
+- `daihon init` (only when creating a new script)
+- `sakka validate`
+- `sakka summary` (for example `sakka summary --since HEAD`)
+- `sakka prompt`
+- `kantoku spike list`
+- `kantoku manual`
+- `git status`
+- `git diff`
+- `git log`
+
+Never allow `daihon check` or `daihon approve`. They record human checks and persona approvals, and only a person types them. For the same reason, do not allow every `daihon` command at once.
+
+Example with Claude Code (add file reading and editing for the script directory as you need):
+
+```bash
+SAKKA_AGENT_CMD='claude -p
+  --allowedTools Read Edit Write
+  "Bash(daihon status:*)" "Bash(daihon validate:*)" "Bash(daihon diff:*)" "Bash(daihon spec:*)" "Bash(daihon init:*)"
+  "Bash(sakka validate:*)" "Bash(sakka summary:*)" "Bash(sakka prompt:*)"
+  "Bash(kantoku spike list:*)" "Bash(kantoku manual:*)"
+  "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)"
+  --append-system-prompt {prompt} {kickoff}' sakka write
+```
+
 ## Layout
 
 ```

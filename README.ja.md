@@ -125,6 +125,38 @@ SAKKA_AGENT_CMD="sh ./fake-agent.sh" sakka write --root /tmp/repo
 SAKKA_AGENT_CMD="my-agent --instructions-file {prompt_file}" sakka write
 ```
 
+### 対話なしで回すとき（許しておくコマンド）
+
+Sakka を対話なしで 1 回だけ回すとき（許すコマンドを決めて起動するエージェント）は、次のコマンドをエージェントに許しておきます。許しが無いと、エージェントは来ない承認を待って止まります。スキルとプロンプトがエージェントに打たせるコマンドと、読むだけの git です。
+
+- `daihon status`
+- `daihon validate`
+- `daihon diff`（例: `daihon diff --since HEAD`）
+- `daihon spec`
+- `daihon init`（台本を新しく作るときだけ）
+- `sakka validate`
+- `sakka summary`（例: `sakka summary --since HEAD`）
+- `sakka prompt`
+- `kantoku spike list`
+- `kantoku manual`
+- `git status`
+- `git diff`
+- `git log`
+
+`daihon check` と `daihon approve` は、エージェントに許しません。人の確認とペルソナの承認を記録するコマンドで、人だけが打ちます。同じ理由で、`daihon` のコマンドをまとめて全部許す書き方もしません。
+
+Claude Code での例（台本ディレクトリを読み書きする許しは、必要に応じて足します）:
+
+```bash
+SAKKA_AGENT_CMD='claude -p
+  --allowedTools Read Edit Write
+  "Bash(daihon status:*)" "Bash(daihon validate:*)" "Bash(daihon diff:*)" "Bash(daihon spec:*)" "Bash(daihon init:*)"
+  "Bash(sakka validate:*)" "Bash(sakka summary:*)" "Bash(sakka prompt:*)"
+  "Bash(kantoku spike list:*)" "Bash(kantoku manual:*)"
+  "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)"
+  --append-system-prompt {prompt} {kickoff}' sakka write
+```
+
 ## 構成
 
 ```
