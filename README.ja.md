@@ -56,6 +56,7 @@ cargo install --path .           # このリポジトリから入れる
 | `sakka consult --spike <id>`／`sakka consult --finding <id>` | 先行調査の結果や発見を文脈に入れて、相談のモードで対話を起動する |
 | `sakka validate` | 形式チェックの結果を出す（`daihon validate` が無いときの代わり。エラーがあれば終了コード 1） |
 | `sakka add "<要望>" [--yes]` | 1 回の非対話の呼び出しで、一覧に 1 行足す案を出す。重複を検出し、確認のうえ書く（以前の `daihon register`・`daihon togaki` の後継。今の `daihon` からは外れ、代わりにこのコマンドを案内する）。使うペルソナがいない案は見送りの行にする |
+| `sakka build-info [--json]` | 実行ファイルを作ったときの commit とソースのハッシュを出し、いまのソースと比べる（下の「ビルドの情報」。`SAKKA_BUILD_SOURCE` で比べる場所を差し替えられる） |
 
 すべてのコマンドは `--root <リポジトリ>`（既定は今のディレクトリ）を受け付けます。台本ディレクトリは `.daihon.toml` の `script_dir`（既定 `daihon/`）です。
 
@@ -81,6 +82,14 @@ sakka prompt --root ~/Gekidan/Daihon/examples/v2 --spike notify-permission
 sakka summary --root ~/Gekidan --since HEAD~3
 sakka write --root path/to/product                              # Claude Code で対話を始める
 ```
+
+## ビルドの情報
+
+`sakka build-info [--json]` は、実行ファイルを作ったときの commit（git が無ければ分からないと出す）、作ったときのソースの場所（スキルの文（`skills/`）を含むリポジトリ全体）、作ったときのソースのハッシュ、いまのソースのハッシュ、いまのソースと同じか（同じ／違う／比べられない）を出します。`kantoku build-info` と同じ形なので、Kantoku の修正ループが判定の前に、実行ファイルが古くないかを確かめられます。
+
+- `--json` では、キーがちょうど `name`（`sakka`）・`version`（`sakka --version` の版と同じ。`--version` は今までどおり `sakka <版>` の 1 行）・`commit`（40 桁の 16 進数か `null`）・`source`・`source_hash`（`sha256:` と 64 桁の 16 進数）・`source_hash_now`（同じ形か `null`）・`source_check`（`same`・`different`・`unknown`）の 1 つのオブジェクトを出します。終了コードは 0 です。
+- ソースのハッシュは、ソースの場所の中のファイルのうち、`.git` と `target/` と git が無視するものを除いた全部（`.rs` 以外も。git の管理下にないときは `.git` と `target/` を除いた全部）の、場所（ソースの場所からの相対）と中身から作ります。ファイルの時刻と権限は入らないので、merge・ブランチの切り替え・stash で時刻だけが変わっても `same` のままです。作り直すたびに、そのときのソースのハッシュが実行ファイルに入ります（`.rs` 以外のファイルだけが変わったときも。たとえば実行ファイルに入れている `skills/` のスキルの文だけが変わったとき）。
+- 環境変数 `SAKKA_BUILD_SOURCE` に場所を渡すと、`sakka build-info` はそこをいまのソースとして比べ、`source` にもその場所が出ます。その場所が無いときは `source_check` が `unknown`、`source_hash_now` が `null` で、終了コードは 0 のままです。
 
 ## エージェントの差し替え
 
@@ -128,6 +137,7 @@ src/summary.rs                     今回の差分（スナップショットか
 src/autocommit.rs                  締めの自動 commit（台本の中身だけ。必要なら git init）と、いちばん新しい sakka: の commit を探す
 src/install.rs                     スキルを入れる
 src/add.rs                         sakka add
+src/build_info.rs, src/source_hash.rs, build.rs   sakka build-info（ビルドスクリプトが commit とソースのハッシュを実行ファイルに入れる）
 tests/cli.rs                       統合テスト（偽のエージェントのシェルスクリプトを差す。本物のモデルは呼ばない）
 tests/fixtures/example-v2/         Daihon の examples/v2 の写し
 ```
