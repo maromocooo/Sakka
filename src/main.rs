@@ -246,7 +246,13 @@ fn cmd_summary(root: &Path, since: Option<&str>) -> Result<ExitCode> {
     let ws = Workspace::open(root)?;
     let Some(project) = ws.v2() else { bail!("`sakka summary` は v2 の台本があるリポジトリで使います") };
     let dir = &project.script.dir;
+    // commit がまだ無いリポジトリの HEAD は、空の台本とみなす（無い名前の比べる相手は今までどおりエラー）。
+    let unborn_label = "commit がまだ無いので、空の台本と比べて";
     if let Some(since) = since {
+        if since == "HEAD" && autocommit::head_is_unborn(&ws.root) {
+            print!("{}", Summary::new(&Project::empty_v2(dir), project).render(unborn_label));
+            return Ok(ExitCode::SUCCESS);
+        }
         let old = Project::at_git_rev(&ws.root, since, dir)?;
         print!("{}", Summary::new(&old, project).render(&format!("{since} と比べて")));
         return Ok(ExitCode::SUCCESS);
@@ -267,6 +273,7 @@ fn cmd_summary(root: &Path, since: Option<&str>) -> Result<ExitCode> {
             let short = autocommit::short(&ws.root, &hash);
             (Project::empty_v2(dir), format!("いちばん新しい sakka: の commit {short} より前は無いので、空の台本と比べて"))
         }
+        None if autocommit::head_is_unborn(&ws.root) => (Project::empty_v2(dir), unborn_label.to_string()),
         None => (Project::at_git_rev(&ws.root, "HEAD", dir)?, "HEAD と比べて".to_string()),
     };
     print!("{}", Summary::new(&old, project).render(&label));

@@ -462,6 +462,23 @@ pub fn last_sakka_commit(root: &Path) -> Result<Option<(String, bool)>> {
     Ok(None)
 }
 
+/// `root` が git の作業ツリーの中にあって、commit がまだ 1 つも無い（HEAD が指す先が無い）か。
+///
+/// git の管理下にない・git を実行できない、のときは `false`。
+pub fn head_is_unborn(root: &Path) -> bool {
+    let inside = git(root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .is_ok_and(|o| o.status.success() && stdout_line(&o) == "true");
+    if !inside {
+        return false;
+    }
+    git(root)
+        .args(["rev-parse", "-q", "--verify", "HEAD^{commit}"])
+        .output()
+        .is_ok_and(|o| !o.status.success())
+}
+
 /// 短い commit の番号。
 pub fn short(root: &Path, rev: &str) -> String {
     git(root)
