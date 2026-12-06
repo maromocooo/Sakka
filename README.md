@@ -185,6 +185,10 @@ cargo clippy --all-targets -- -D warnings
 
 The quality of the dialogue itself is not checked automatically. The tests cover what can be checked deterministically: what goes into the prompt, the result of install, validation and the difference after a fake agent wrote the script, and duplicate detection and writing in `add`.
 
+## Pinned Daihon version
+
+`daihon-core` is pinned to one Daihon commit with `rev = "<40-hex commit>"` in `Cargo.toml` (no `branch` or `tag`), so every way of installing — a clone with `Cargo.lock`, or `cargo install --git` without it — builds the same combination. Sakka, Kantoku and that Daihon commit share one version number. To move to a newer Daihon, change that single `rev` line to the new commit on Daihon's `dev` and run `cargo update -p daihon-core` to update `Cargo.lock`, then commit both.
+
 ## License
 
 You may use this project under either of the following licenses, at your option:

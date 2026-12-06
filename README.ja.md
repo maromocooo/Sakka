@@ -185,6 +185,10 @@ cargo clippy --all-targets -- -D warnings
 
 対話そのものの質は自動では確かめません。決定的に確かめられること（プロンプトに何が入るか、install の結果、偽のエージェントが台本を書いたあとの形式チェックと差分、`add` の重複の検出と書き込み）をテストしています。
 
+## Daihon の版の固定
+
+`daihon-core` は、`Cargo.toml` で Daihon の 1 つの commit を `rev = "<40 桁の commit>"` で指して固定しています（`branch` も `tag` も書きません）。`Cargo.lock` ごと clone しても、`Cargo.lock` を使わずに `cargo install --git` で入れても、同じ組み合わせになります。Sakka・Kantoku・その Daihon の commit の版の番号はそろえます。Daihon を上げるときは、`Cargo.toml` の `rev` の 1 行を Daihon の `dev` の新しい commit に直し、`cargo update -p daihon-core` で `Cargo.lock` を更新して、2 つを一緒に commit します。
+
 ## ライセンス
 
 次のどちらかのライセンスを選んで使えます。
