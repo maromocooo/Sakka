@@ -59,14 +59,15 @@ cargo install --path .           # install from this repository
 | `sakka validate` | Prints the validation result (a substitute when `daihon validate` is not available; exit code 1 on errors) |
 | `sakka add "<request>" [--yes]` | With one non-interactive call, proposes one line to add to the list. It detects duplicates and writes after you confirm (the successor of the old `daihon register` and `daihon togaki`, which the current `daihon` no longer has and which now point to this command). A proposal without a persona who uses it becomes a declined line |
 | `sakka brief <brief file> [--json] [--agent …] [--no-commit]` | Hands a brief file to the agent, starts it once without a dialogue to write the script, and prints the validation result and the difference against the state before the start. It also returns the questions the agent wanted to ask and the commit (see "Running once from another agent" below) |
-| `sakka sessions [--json]` | Lists the sessions of the repository (the records of `sakka brief`), newest first, with the remaining questions and the lines changed |
+| `sakka answer <answers file> --session <session id> [--json] [--agent …] [--no-commit]` | Hands answers to the questions returned by `sakka brief` and starts the agent once more to write the rest of the script based on the earlier questions and answers (see "Answering the questions" below) |
+| `sakka sessions [--json]` | Lists the sessions of the repository (the records of `sakka brief` and `sakka answer`), newest first, with the remaining questions and the lines changed |
 | `sakka build-info [--json]` | The commit and source hash the binary was built from, compared with the source now (see "Build information"; `SAKKA_BUILD_SOURCE` points it at another folder) |
 
 Every command accepts `--root <repo>` (the current directory by default). The script directory is `script_dir` in `.daihon.toml` (`daihon/` by default).
 
 ### Automatic commit
 
-At the end, `sakka write`, `sakka consult`, `sakka add` and `sakka brief` commit only the changes to the script's contents when validation has 0 errors (the message starts with `sakka:` and lists the ids added or changed). The short commit hash is printed at the end.
+At the end, `sakka write`, `sakka consult`, `sakka add`, `sakka brief` and `sakka answer` commit only the changes to the script's contents when validation has 0 errors (the message starts with `sakka:` and lists the ids added or changed). The short commit hash is printed at the end.
 
 - When the folder with the script (the folder with `.daihon.toml`) is not under Git, or is ignored by its parent repository, Sakka runs `git init` in that folder. When it is a folder of a parent repository that is not ignored, Sakka commits to the parent repository.
 - Only the contents of the script directory are committed. `state/` (written by Kantoku and people) and files outside the script directory are never included, even when they changed or were already added with `git add` (the commit is made with a temporary index, and anything else you added with `git add` stays as it is). `.daihon.toml` is included only when Sakka created it in that session.
@@ -87,7 +88,7 @@ sakka summary --root ~/Gekidan --since HEAD~3
 sakka write --root path/to/product                              # start a dialogue in Claude Code
 ```
 
-### Running once from another agent (`sakka brief`, `sakka sessions`)
+### Running once from another agent (`sakka brief`, `sakka answer`, `sakka sessions`)
 
 When another agent (an orchestrator, for example) wants Sakka to write the script, it writes a brief file and runs `sakka brief`. Sakka starts the agent once without a dialogue, and when it ends, prints the validation result and the difference of this run. With `--json`, standard output holds exactly one JSON object, and the text for people goes to standard error.
 
@@ -135,8 +136,29 @@ The shape of the `--json` output:
 
 `sakka sessions` lists the sessions of the repository, newest first, with the remaining questions and the changed lines. `--json` prints the same as a `sessions` array (each item has `session`, `at`, `ok`, `questions`, `changes`, `approvals` and `commit`).
 
+#### Answering the questions (`sakka answer`)
+
+To answer the questions, write an answers file and run `sakka answer <answers file> --session <session id>`. The session id is `session` in the output of `sakka brief` (or an id listed by `sakka sessions`). Sakka adds the answers to the session record and starts the agent once more, without a dialogue. It does not rely on the agent CLI's way of continuing a conversation (`--resume`, `--continue` and the like): the new prompt holds the earlier brief, every question asked so far, the answers (with who gave each one), the questions still unanswered, and a summary of the current script. The command started, the mark, validation, the commit and the shape of the `--json` output are the same as for `sakka brief`.
+
+The answers file is JSON. Each item of the `answers` array has `id` (the question id), `answer` (`yes`, `no` or `other`), `text` (a sentence; required for `other`) and `by` (`owner` when the owner answered in person, `proxy` when someone else, such as the calling agent, answered on their behalf). You may answer only some of the questions.
+
+```json
+{
+  "answers": [
+    { "id": "q1", "answer": "other", "text": "Names may have up to 40 characters", "by": "proxy" },
+    { "id": "q2", "answer": "yes", "text": "Go ahead", "by": "owner" }
+  ]
+}
+```
+
+- In the prompt, answers given by `proxy` carry a mark that says so (in Japanese), and answers given by `owner` do not. The skill tells the agent to keep the two apart when it copies answers into the notes of the script.
+- `questions` in the output holds only the questions still unanswered (with the same `id` and question as before) and the new questions the agent asked this time (with ids that never reuse an earlier one). Answered questions are not listed. When no question remains, `questions` is an empty array, so the caller can tell the session has no open questions.
+- `sakka sessions` then shows only the remaining questions. The answers stay in the session record (`answers` in `session.json`, next to the brief and the agent's answers `agent-output-<n>.md`), which never goes into Git.
+- When the answers file names an id the session does not have or an id already answered, or has an answer of the wrong shape (`answer` not one of the three, `other` without `text`, `by` not one of the two), or when the session id does not exist, Sakka does not start the agent, changes nothing, prints the id or the reason, and exits with code 2.
+
 ```bash
 sakka brief brief.md --json --root path/to/product > out.json
+sakka answer answers.json --session 20261206-072841-1a2b --json --root path/to/product > out2.json
 sakka sessions --root path/to/product
 ```
 
@@ -153,8 +175,8 @@ sakka sessions --root path/to/product
 | Environment variable | Meaning |
 | :--- | :--- |
 | `SAKKA_AGENT` | The agent used when `--agent` is omitted (`claude`, `codex` or `agy`; `claude` by default) |
-| `SAKKA_AGENT_CMD` | Replaces the whole command started for a dialogue (`write`, `consult`; not used by `brief`) |
-| `SAKKA_AGENT_ONESHOT_CMD` | Replaces the command of the single non-interactive call (`add`, `brief`; it must print its answer to standard output) |
+| `SAKKA_AGENT_CMD` | Replaces the whole command started for a dialogue (`write`, `consult`; not used by `brief` or `answer`) |
+| `SAKKA_AGENT_ONESHOT_CMD` | Replaces the command of the single non-interactive call (`add`, `brief`, `answer`; it must print its answer to standard output) |
 
 The command is split into arguments with the same rules as a shell, and then these strings inside the arguments are replaced. When neither `{prompt}` nor `{prompt_file}` is present, the full prompt is added as the last argument.
 
@@ -169,13 +191,13 @@ The started process also gets the environment variables `SAKKA_PROMPT_FILE` (the
 
 Default commands:
 
-| Agent | Dialogue (`write`, `consult`) | Non-interactive, read-only (`add`) | Write once (`brief`) |
+| Agent | Dialogue (`write`, `consult`) | Non-interactive, read-only (`add`) | Write once (`brief`, `answer`) |
 | :--- | :--- | :--- | :--- |
 | claude | `claude --append-system-prompt {prompt} {kickoff}` | `claude -p --permission-mode plan {prompt}` | `claude -p {prompt} --permission-mode acceptEdits --allowedTools "<the list below>"` |
 | codex | `codex {prompt}` | `codex exec --sandbox read-only {prompt}` | `codex exec --sandbox workspace-write {prompt}` |
 | agy | `agy {prompt}` (provisional, not verified) | `agy --output-format text --sandbox {prompt}` | `agy --output-format text {prompt}` (provisional, not verified) |
 
-The write-once default (`sakka brief`) allows editing files, and allows the same commands as the list in "Running without a dialogue" below (in Claude Code: `Read Edit Write Glob Grep` plus the `Bash(…)` entries of that list). It never allows `daihon check` or `daihon approve`, and never uses a form that skips every permission prompt (`bypassPermissions`, `--dangerously-skip-permissions` and the like). The default of `sakka add` (read-only) is unchanged.
+The write-once default (`sakka brief`, `sakka answer`) allows editing files, and allows the same commands as the list in "Running without a dialogue" below (in Claude Code: `Read Edit Write Glob Grep` plus the `Bash(…)` entries of that list). It never allows `daihon check` or `daihon approve`, and never uses a form that skips every permission prompt (`bypassPermissions`, `--dangerously-skip-permissions` and the like). The default of `sakka add` (read-only) is unchanged.
 
 Examples (a fake agent for tests):
 
@@ -229,6 +251,7 @@ src/autocommit.rs                  the automatic commit at the end (script conte
 src/install.rs                     installs the skill
 src/add.rs                         sakka add
 src/brief.rs                       sakka brief and sakka sessions (checking the brief file, reading sakka-questions, the session record)
+src/answer.rs                      sakka answer (checking the answers file, the answer lines of the prompt)
 src/build_info.rs, src/source_hash.rs, build.rs   sakka build-info (the build script puts the commit and source hash into the binary)
 tests/cli.rs                       integration tests (with fake agents as shell scripts; no real model is called)
 tests/fixtures/example-v2/         a copy of Daihon's examples/v2

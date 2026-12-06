@@ -182,6 +182,73 @@ pub struct SessionRecord {
     pub approvals: Vec<String>,
     #[serde(default)]
     pub commit: CommitInfo,
+    /// これまでに出した質問の全部（答えたものも含む。`sakka answer` が id を重ねないために使う）。
+    /// 古い記録に無いときは `questions` と同じとみなす。
+    #[serde(default)]
+    pub asked: Vec<Question>,
+    /// これまでに受けた答え（`sakka answer`）。
+    #[serde(default)]
+    pub answers: Vec<crate::answer::AnswerRecord>,
+    /// 何回目の起動まで済んだか（`sakka brief` が 1 回目）。
+    #[serde(default = "first_round")]
+    pub round: u32,
+    /// いちばん新しい起動の時刻（UTC、RFC 3339）。
+    #[serde(default)]
+    pub updated: Option<String>,
+}
+
+fn first_round() -> u32 {
+    1
+}
+
+impl SessionRecord {
+    /// これまでに出した質問の全部（古い記録では `questions`）。
+    pub fn all_asked(&self) -> Vec<Question> {
+        if self.asked.is_empty() { self.questions.clone() } else { self.asked.clone() }
+    }
+}
+
+/// 問答の id として受けてよい形か（英数字・`-`・`_` だけ。フォルダの外を指させない）。
+pub fn valid_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// 問答の記録を読む（無い・読めないときはエラー。何も書かない）。
+pub fn load_session(ws: &Workspace, id: &str) -> Result<(SessionRecord, PathBuf)> {
+    if !valid_session_id(id) {
+        bail!("問答の id の形が合いません: {id}（`sakka sessions` に出る id を渡してください）");
+    }
+    let dir = sessions_dir(ws).join(id);
+    let path = dir.join(RECORD_FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => bail!("問答 {id} がありません（`sakka sessions` に出る id を渡してください）"),
+    };
+    let record: SessionRecord =
+        serde_json::from_str(&text).with_context(|| format!("問答の記録を読めません: {}", path.display()))?;
+    Ok((record, dir))
+}
+
+/// 新しく出た質問に、前に出した質問と重ならない id（`q<N>`、続きの番号）を付け直す。
+pub fn renumber_after(new: Vec<Question>, asked: &[Question]) -> Vec<Question> {
+    let mut next = asked
+        .iter()
+        .filter_map(|q| q.id.strip_prefix('q').and_then(|n| n.parse::<u64>().ok()))
+        .max()
+        .unwrap_or(0);
+    new.into_iter()
+        .map(|mut q| {
+            loop {
+                next += 1;
+                let id = format!("q{next}");
+                if !asked.iter().any(|a| a.id == id) {
+                    q.id = id;
+                    break;
+                }
+            }
+            q
+        })
+        .collect()
 }
 
 /// 問答の記録の置き場所（`<state_dir>/sakka/sessions`）。
@@ -213,9 +280,10 @@ pub fn start_session(ws: &Workspace, brief: &str) -> Result<(String, String, Pat
     Ok((id, at, dir))
 }
 
-/// 問答の記録を書く。
+/// 問答の記録を書く（エージェントの答えは、1 回目は `agent-output.md`、2 回目からは `agent-output-<回>.md`）。
 pub fn save_session(dir: &Path, record: &SessionRecord, agent_output: &str) -> Result<()> {
-    fs::write(dir.join(OUTPUT_FILE), agent_output).with_context(|| format!("エージェントの答えを写せません: {}", dir.display()))?;
+    let out_name = if record.round <= 1 { OUTPUT_FILE.to_string() } else { format!("agent-output-{}.md", record.round) };
+    fs::write(dir.join(out_name), agent_output).with_context(|| format!("エージェントの答えを写せません: {}", dir.display()))?;
     let json = serde_json::to_string_pretty(record)?;
     fs::write(dir.join(RECORD_FILE), json + "\n").with_context(|| format!("問答の記録を書けません: {}", dir.display()))?;
     Ok(())
@@ -281,6 +349,11 @@ pub fn render_sessions(records: &[SessionRecord]) -> String {
     out
 }
 
+/// 今の時刻（UTC、RFC 3339、ミリ秒まで）。
+pub fn now_rfc3339() -> String {
+    new_session_id().1
+}
+
 /// 問答の id（`YYYYMMDD-HHMMSS-<4 桁>`、UTC）と、時刻（RFC 3339、ミリ秒まで）。
 fn new_session_id() -> (String, String) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -340,6 +413,26 @@ mod tests {
         let (qs, notes) = parse_questions("````sakka-questions\nnot json\n````\n");
         assert!(qs.is_empty());
         assert_eq!(notes.len(), 1);
+    }
+
+    fn q(id: &str, text: &str) -> Question {
+        Question { id: id.into(), question: text.into(), recommend: String::new(), reason: String::new(), choices: vec![] }
+    }
+
+    #[test]
+    fn new_questions_never_reuse_old_ids() {
+        let asked = vec![q("q1", "A"), q("q2", "B")];
+        let got = renumber_after(vec![q("q1", "C"), q("q2", "D")], &asked);
+        assert_eq!(got.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(), vec!["q3", "q4"]);
+        assert_eq!(renumber_after(vec![q("q1", "C")], &[])[0].id, "q1");
+    }
+
+    #[test]
+    fn session_ids_cannot_leave_the_folder() {
+        assert!(valid_session_id("20261206-072841-1a2b"));
+        assert!(!valid_session_id("../x"));
+        assert!(!valid_session_id(""));
+        assert!(!valid_session_id("a/b"));
     }
 
     #[test]

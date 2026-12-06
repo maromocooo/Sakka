@@ -6,6 +6,8 @@ use std::fs;
 use anyhow::{Result, bail};
 use daihon_core::{SPEC_MARKDOWN, Status, status_report};
 
+use crate::answer::{AnswerRecord, render_answer_line, render_question_line};
+use crate::brief::Question;
 use crate::context::{Kind, Workspace, render_summary, row_line, row_sublines};
 use crate::skill;
 
@@ -98,18 +100,90 @@ fn brief_section(ws: &Workspace, brief: &str) -> String {
          台本のメモに依頼や答えを写すときは、個人の情報（名前、連絡先、メールの中身など）を入れない。\n\
          形式チェックと今回の差分は、終わったあとに Sakka が出す。最後の答えは、したことの短い報告と、聞きたかったことの囲みだけでよい。\n",
     );
+    brief_body(&mut out, "依頼の本文", brief);
+    questions_howto(&mut out, "");
+    out
+}
+
+fn brief_body(out: &mut String, heading: &str, brief: &str) {
     let fence = if brief.contains("````") { "``````" } else { "````" };
-    let _ = writeln!(out, "\n## 依頼の本文\n\n{fence}markdown\n{}\n{fence}", brief.trim_end());
+    let _ = writeln!(out, "\n## {heading}\n\n{fence}markdown\n{}\n{fence}", brief.trim_end());
+}
+
+fn questions_howto(out: &mut String, extra: &str) {
     let _ = writeln!(
         out,
         "\n## 聞きたかったことの出し方\n\n\
          聞きたかったことがあれば、最後の答えの中に、情報文字列が `{QUESTIONS_FENCE}` のコードの囲みを 1 つ置き、JSON の配列で出す。\
          1 つずつ `question`（問い）・`recommend`（推しの答え）・`reason`（推す理由）を書き、選ぶ形の問いなら `choices`（選択肢の配列）も書く。\
-         聞きたいことが無ければ、囲みは出さない。\n\n\
+         聞きたいことが無ければ、囲みは出さない。{extra}\n\n\
          ```{QUESTIONS_FENCE}\n\
          [\n  {{\"question\": \"…ですか？\", \"recommend\": \"…\", \"reason\": \"…\", \"choices\": [\"…\", \"…\"]}}\n]\n\
          ```"
     );
+}
+
+/// `sakka answer` のプロンプトの材料（問答の記録から集めたもの）。
+pub struct AnswerInput<'a> {
+    /// 前の依頼の本文。
+    pub brief: &'a str,
+    /// 前に出した質問の全部。
+    pub asked: &'a [Question],
+    /// 前の回までに受けた答え。
+    pub earlier: &'a [AnswerRecord],
+    /// 今回の答え。
+    pub now: &'a [AnswerRecord],
+    /// 答えていない質問。
+    pub unanswered: &'a [Question],
+}
+
+/// 質問に答えを受けて、続きを 1 回だけ書く（`sakka answer`）ときのプロンプト。
+/// エージェントの会話を続ける機能には頼らず、問答の記録（依頼、前の質問、答え）と今の台本をここに全部入れる。
+pub fn build_answer(ws: &Workspace, input: &AnswerInput) -> String {
+    assemble(ws, &answer_section(ws, input))
+}
+
+fn answer_section(ws: &Workspace, input: &AnswerInput) -> String {
+    let mut out = String::new();
+    let dir = ws.script_dir();
+    out.push_str("- モード: **答えを受けて続きを 1 回だけ書く**（対話なし。前の会話は引き継いでいない。要ることは下に全部ある）\n");
+    let _ = writeln!(out, "- 台本ディレクトリ: `{dir}/`");
+    out.push_str(
+        "\n進め方: 前に、下の「前の依頼の本文」で 1 回書き、決めるのにユーザーの答えが要ることを質問として出した。その答えが「今回の答え」にある。\
+         今の台本（3 章）と、依頼・質問・答えを読み、答えで決まった分の続きを書く。スキルの決まり（書いてよい範囲、ペルソナを先に、\
+         使う人のいない機能は入れない、機械的に決めること）は今までどおり守る。\n\
+         答えの行には、だれの答えかの印がある。【本人の答え】はオーナー本人の答え、【代理の答え】は本人ではなく依頼したエージェントなどが代わりに出した答え。\
+         台本のメモに答えを写すときは、本人の答えと代理の答えを書き分ける（代理の答えは、あとで本人が覆すことがある）。\n\
+         「答えていない質問」は、まだ答えが無いので勝手に決めない（もう一度出さなくてよい。Sakka が残しておく）。\n\
+         承認と人の確認は記録しない（`daihon check`・`daihon approve` は打たない）。台本のメモに依頼や答えを写すときは、個人の情報を入れない。\n\
+         形式チェックと今回の差分は、終わったあとに Sakka が出す。最後の答えは、したことの短い報告と、新しく聞きたいことの囲みだけでよい。\n",
+    );
+    brief_body(&mut out, "前の依頼の本文", input.brief);
+    out.push_str("\n## 前に出した質問（全部）\n\n");
+    if input.asked.is_empty() {
+        out.push_str("（なし）\n");
+    }
+    for q in input.asked {
+        let _ = writeln!(out, "{}", render_question_line(q));
+    }
+    if !input.earlier.is_empty() {
+        out.push_str("\n## 前の回までの答え\n\n");
+        for a in input.earlier {
+            let _ = writeln!(out, "{}", render_answer_line(a));
+        }
+    }
+    out.push_str("\n## 今回の答え\n\n");
+    for a in input.now {
+        let _ = writeln!(out, "{}", render_answer_line(a));
+    }
+    out.push_str("\n## 答えていない質問\n\n");
+    if input.unanswered.is_empty() {
+        out.push_str("（なし）\n");
+    }
+    for q in input.unanswered {
+        let _ = writeln!(out, "{}", render_question_line(q));
+    }
+    questions_howto(&mut out, "前に出した質問と同じことは、もう一度出さない。");
     out
 }
 
