@@ -7,6 +7,7 @@ pub mod agent;
 pub mod answer;
 pub mod autocommit;
 pub mod brief;
+pub mod busy;
 pub mod context;
 pub mod install;
 pub mod prompt;

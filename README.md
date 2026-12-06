@@ -78,6 +78,13 @@ At the end, `sakka write`, `sakka consult`, `sakka add`, `sakka brief` and `sakk
 
 The "summary of the current script" in the prompt contains: the validation result, the personas and their approval state, the lines of the list (groups, auxiliary lines and derived states), declined scenarios, spike results (no-go and conditional ones are marked as needing a consultation), findings not yet triaged, virtual-test gaps that need triage (records of `daihon check … --fail --gap <virtual check>`: which virtual check passed, and which real-device check failed for what reason), and the remaining `TODO(sakka)` notes.
 
+### While the daemon is running a fix loop
+
+While Kantoku's daemon runs a fix loop in the repository, it leaves the mark `.kantoku/auto-fix-running.json` (`pid`, `scenario`, `started_at`, `ends_by`). When that file exists and the process `pid` is running, the commands that write the script (`sakka write`, `sakka consult`, `sakka add`, `sakka brief` and `sakka answer`) do not start the agent, change neither the script nor the session records, print the scenario being fixed and the expected end time (`ends_by`), and exit with code 75. With `--json`, `sakka brief` and `sakka answer` print one object with `ok: false` and `busy` (`scenario`, `ends_by`, `started_at`, `pid`).
+
+- Sakka only reads the mark; it never runs `kantoku` to find out. When the file is missing, cannot be read, or its `pid` is no longer running (a stale mark), the commands work as usual.
+- Read-only commands (`sakka summary`, `sakka sessions`, `sakka validate`, `sakka prompt`) work as usual even while the mark is there. A fix loop you start by hand with `kantoku fix` does not leave the mark, so it does not stop Sakka.
+
 ### Examples
 
 ```bash

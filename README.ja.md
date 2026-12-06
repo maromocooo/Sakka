@@ -78,6 +78,13 @@ cargo install --path .           # このリポジトリから入れる
 
 プロンプトに入る「今の台本の要約」: 形式チェックの結果、ペルソナと承認の状態、一覧の行（グループ・補助行・導いた状態）、見送り、先行調査の結果（不可・条件つき可は相談が要ると示す）、未仕分けの発見、仕分けの要る仮想テストの穴（`daihon check … --fail --gap <仮想のチェック>` の記録。どの仮想のチェックが通り、実機のどのチェックが何の理由で落ちたか）、残っている `TODO(sakka)`。
 
+### デーモンが修正ループを回しているあいだ
+
+Kantoku のデーモンがリポジトリで修正ループを回しているあいだは、印のファイル `.kantoku/auto-fix-running.json`（`pid`・`scenario`・`started_at`・`ends_by`）が置かれます。このファイルがあり、その `pid` のプロセスが動いているとき、台本を書くコマンド（`sakka write`・`sakka consult`・`sakka add`・`sakka brief`・`sakka answer`）は、エージェントを起動せず、台本も問答の記録も変えずに、回しているシナリオと終わる見込み（`ends_by`）を出して、終了コード 75 で終わります。`--json` を付けた `sakka brief`・`sakka answer` は、`ok` が `false` で `busy`（`scenario`・`ends_by`・`started_at`・`pid`）を持つ 1 つのオブジェクトを出します。
+
+- Sakka は印のファイルを読むだけで、確かめるのに `kantoku` を呼びません。ファイルが無い・読めない・`pid` のプロセスが動いていない（古い印）ときは、今までどおり動きます。
+- 読むだけのコマンド（`sakka summary`・`sakka sessions`・`sakka validate`・`sakka prompt`）は、印があっても今までどおり動きます。とりまとめ役が手で打つ `kantoku fix` は印を置かないので、Sakka を止めません。
+
 ### 例
 
 ```bash
