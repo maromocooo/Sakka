@@ -915,3 +915,22 @@ fn gitignore_with_uncommitted_changes_is_left_out_and_clean_one_goes_in() {
         }
     }
 }
+
+/// エージェントの目印（Gekidan の Issue #60）: どの口で起動したエージェントにも `DAIHON_AGENT` が付く。
+/// 親に目印が無いときは `sakka-agent`、あるときはその値のまま。
+#[test]
+fn agent_mark_is_passed_on_every_entry() {
+    let (tmp, root) = example_copy();
+    let log = tmp.path().join("mark.log");
+    let cmd = format!("sh -c 'printf \"%s\\n\" \"${{DAIHON_AGENT:-}}\" >> {}'", log.display());
+    // 親の目印が空のとき（テストを走らせる環境の目印は持ち込まない）
+    let none = [("SAKKA_AGENT_CMD", cmd.as_str()), ("SAKKA_AGENT_ONESHOT_CMD", cmd.as_str()), ("DAIHON_AGENT", "")];
+    let _ = sakka(&root, &["write", "--no-commit"], &none);
+    let _ = sakka(&root, &["consult", "--spike", "notify-permission", "--no-commit"], &none);
+    let _ = sakka(&root, &["add", "終わったセッションを片づける", "--yes", "--no-commit"], &none);
+    // 親にもう目印があるとき
+    let outer = [("SAKKA_AGENT_CMD", cmd.as_str()), ("DAIHON_AGENT", "outer-test")];
+    let _ = sakka(&root, &["write", "--no-commit"], &outer);
+    let got = fs::read_to_string(&log).unwrap();
+    assert_eq!(got.lines().collect::<Vec<_>>(), vec!["sakka-agent", "sakka-agent", "sakka-agent", "outer-test"], "{got}");
+}

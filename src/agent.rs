@@ -9,6 +9,8 @@
 //!
 //! `{prompt}` も `{prompt_file}` も含まないテンプレートには、最後の引数としてプロンプトの全文を足す。
 //! 起動したプロセスには、環境変数 `SAKKA_PROMPT_FILE`・`SAKKA_ROOT`・`SAKKA_MODE` も渡す。
+//! エージェントの目印 `DAIHON_AGENT` も付ける（親の環境に空でない値があればそのまま、無ければ `sakka-agent`）。
+//! 目印のある所から打った人の記録（`daihon check`・`daihon approve`）は Daihon が断る。
 
 use std::fs;
 use std::io::ErrorKind;
@@ -24,6 +26,18 @@ pub const ENV_AGENT_CMD: &str = "SAKKA_AGENT_CMD";
 pub const ENV_ONESHOT_CMD: &str = "SAKKA_AGENT_ONESHOT_CMD";
 /// `--agent` を省いたときのエージェント。
 pub const ENV_AGENT: &str = "SAKKA_AGENT";
+/// エージェントの目印。Daihon は、これが空でない所から打った人の記録を断る。
+pub const ENV_DAIHON_AGENT: &str = "DAIHON_AGENT";
+/// 親の環境に目印が無いときに付ける値。【仮決め】
+pub const DAIHON_AGENT_VALUE: &str = "sakka-agent";
+
+/// 起動するエージェントに渡す目印の値。親の環境に空でない値があれば上書きせずにそれを使う（誰が始めたかが残るように）。
+pub fn agent_mark(parent: Option<&str>) -> String {
+    match parent {
+        Some(v) if !v.trim().is_empty() => v.to_string(),
+        _ => DAIHON_AGENT_VALUE.to_string(),
+    }
+}
 
 /// 対応しているエージェント。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -149,7 +163,8 @@ fn command_for(args: &[String], root: &Path, prompt_file: &Path, mode: &str) -> 
         .current_dir(root)
         .env("SAKKA_PROMPT_FILE", prompt_file)
         .env("SAKKA_ROOT", root)
-        .env("SAKKA_MODE", mode);
+        .env("SAKKA_MODE", mode)
+        .env(ENV_DAIHON_AGENT, agent_mark(std::env::var(ENV_DAIHON_AGENT).ok().as_deref()));
     Ok(cmd)
 }
 
@@ -216,6 +231,26 @@ mod tests {
         let t = shell_words::split("agent --file {prompt_file}").unwrap();
         let args = expand(&t, &vars(Path::new("/t/p.md"), Path::new("/r")));
         assert_eq!(args, vec!["agent", "--file", "/t/p.md"]);
+    }
+
+    #[test]
+    fn agent_mark_defaults_and_keeps_parent() {
+        assert_eq!(agent_mark(None), "sakka-agent");
+        assert_eq!(agent_mark(Some("")), "sakka-agent");
+        assert_eq!(agent_mark(Some("  ")), "sakka-agent");
+        assert_eq!(agent_mark(Some("outer-test")), "outer-test");
+    }
+
+    #[test]
+    fn command_carries_agent_mark() {
+        let args: Vec<String> = ["sh", "-c", "true"].map(String::from).to_vec();
+        let cmd = command_for(&args, Path::new("."), Path::new("/t/p.md"), "write").unwrap();
+        let mark = cmd
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new(ENV_DAIHON_AGENT))
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()));
+        let m = mark.expect("DAIHON_AGENT が付いていない");
+        assert!(!m.trim().is_empty());
     }
 
     #[test]
