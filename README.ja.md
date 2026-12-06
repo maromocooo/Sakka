@@ -58,13 +58,15 @@ cargo install --path .           # このリポジトリから入れる
 | `sakka consult --spike <id>`／`sakka consult --finding <id>` | 先行調査の結果や発見を文脈に入れて、相談のモードで対話を起動する |
 | `sakka validate` | 形式チェックの結果を出す（`daihon validate` が無いときの代わり。エラーがあれば終了コード 1） |
 | `sakka add "<要望>" [--yes]` | 1 回の非対話の呼び出しで、一覧に 1 行足す案を出す。重複を検出し、確認のうえ書く（以前の `daihon register`・`daihon togaki` の後継。今の `daihon` からは外れ、代わりにこのコマンドを案内する）。使うペルソナがいない案は見送りの行にする |
+| `sakka brief <依頼のファイル> [--json] [--agent …] [--no-commit]` | 依頼のファイルを渡して、対話なしで 1 回だけエージェントに台本を書かせ、形式チェックと今回の差分（起動の前と比べる）を出す。聞きたかったことと commit も返す（下の「ほかのエージェントから 1 回回す」） |
+| `sakka sessions [--json]` | そのリポジトリの問答（`sakka brief` の記録）を新しい順に、残っている質問と今回の差分の行つきで出す |
 | `sakka build-info [--json]` | 実行ファイルを作ったときの commit とソースのハッシュを出し、いまのソースと比べる（下の「ビルドの情報」。`SAKKA_BUILD_SOURCE` で比べる場所を差し替えられる） |
 
 すべてのコマンドは `--root <リポジトリ>`（既定は今のディレクトリ）を受け付けます。台本ディレクトリは `.daihon.toml` の `script_dir`（既定 `daihon/`）です。
 
 ### 自動 commit
 
-`sakka write`・`sakka consult`・`sakka add` は、締めで形式チェックのエラーが 0 件なら、台本の中身の変更だけを commit します（`sakka:` で始まるメッセージに、足した・変えた id が入る）。締めに commit の短い番号が出ます。
+`sakka write`・`sakka consult`・`sakka add`・`sakka brief` は、締めで形式チェックのエラーが 0 件なら、台本の中身の変更だけを commit します（`sakka:` で始まるメッセージに、足した・変えた id が入る）。締めに commit の短い番号が出ます。
 
 - 台本のあるフォルダ（`.daihon.toml` のあるフォルダ）が git の管理下にない、または親のリポジトリで無視されているときは、そのフォルダで `git init` します。親のリポジトリの中の無視されていないフォルダなら、親のリポジトリに commit します。
 - 入るのは台本ディレクトリの中身だけです。`state/`（Kantoku と人が書く所）と台本ディレクトリの外のファイルは、変わっていても `git add` 済みでも入りません（一時的な index で commit を作り、ほかの `git add` 済みのものはそのまま残します）。`.daihon.toml` は、その回に Sakka が新しく作ったときだけ入ります。
@@ -85,6 +87,59 @@ sakka summary --root ~/Gekidan --since HEAD~3
 sakka write --root path/to/product                              # Claude Code で対話を始める
 ```
 
+### ほかのエージェントから 1 回回す（`sakka brief`・`sakka sessions`）
+
+ほかのエージェント（とりまとめ役など）が Sakka に台本を書かせたいときは、依頼のファイルを渡して `sakka brief` を打ちます。Sakka は対話なしで 1 回だけエージェントを起動し、終わったら形式チェックと今回の差分を出します。`--json` を付けると、標準出力は 1 つの JSON のオブジェクトだけになり、人が読む文は標準エラーに出ます。
+
+依頼のファイルは Markdown で、見出しの文に `やってほしいこと` を含む `## ` 見出しが要ります（「今回やってほしいこと」もこれに当たります）。ほかの見出し（頼んだ人の言葉、確かめた事実、代理の答えなど）は任意で、ファイルの中身はそのままプロンプトに入ります。ファイルが無い・空・その見出しが無いときは、エージェントを起動せずに理由を出し、終了コード 2 で終わります。
+
+```markdown
+## 今回やってほしいこと
+セッションの名前を後から変えられるようにしたい。一覧に 1 行足してほしい。
+
+## 確かめた事実
+いまは名前を作るときにしか付けられない。
+```
+
+プロンプトには、Sakka のスキル・今の台本の要約・形式の仕様と、依頼の本文と、聞きたかったことの出し方が入ります。エージェントは聞きたかったことを、最後の答えの中の、情報文字列が `sakka-questions` のコードの囲みに JSON の配列で出します（1 つずつ `question`・`recommend`・`reason`、任意で `choices`）。Sakka はそれを読み、問答の中で重ならない `id`（`q1`・`q2`…）を付けて返します。囲みが無ければ質問は 0 個です。
+
+```sakka-questions
+[
+  {"question": "名前に使える文字を絞りますか？", "recommend": "絞らない", "reason": "まずは自由に付けられるほうが手間が少ない", "choices": ["絞る", "絞らない"]}
+]
+```
+
+`--json` の出力の形:
+
+```json
+{
+  "ok": true,
+  "validate": { "errors": 0, "warnings": 2 },
+  "changes": ["+ session-rename [P3] @solo-dev: セッションの名前を後から変える"],
+  "questions": [
+    { "id": "q1", "question": "名前に使える文字を絞りますか？", "recommend": "絞らない", "reason": "まずは自由に付けられるほうが手間が少ない", "choices": ["絞る", "絞らない"] }
+  ],
+  "approvals": [],
+  "commit": { "made": true, "id": "<40 桁の commit の番号>" },
+  "session": "20261206-072841-1a2b",
+  "session_dir": "<リポジトリ>/.daihon/sakka/sessions/20261206-072841-1a2b",
+  "agent": { "exit_code": 0, "success": true },
+  "notes": []
+}
+```
+
+- `ok` は形式チェックのエラーが 0 か。`changes` は今回足した・変えたシナリオとペルソナの 1 行ずつ（`sakka summary` と同じ形の行）。`approvals` は、承認が要るペルソナごとに、人が自分の端末で打つ `daihon approve persona <id>`。`notes` は、読めなかった `sakka-questions` の囲みなどの注意。
+- 形式チェックのエラーが残ったら、`ok` が `false` で、commit せず、終了コードは 1 です。エラーが 0 なら、質問が残っていても台本の変更を commit し（`--no-commit` で止められる）、終了コードは 0 です。エージェントが正常に終わらなかったときも commit せず、終了コードは 1 です。
+- 問答の記録（依頼の本文 `brief.md`、エージェントの答え `agent-output.md`、出した質問・今回の差分の行・commit の `session.json`）は、実行時ディレクトリ（`.daihon.toml` の `state_dir`、既定 `.daihon/`）の下の `sakka/sessions/<問答の id>/` に置きます。実行時ディレクトリには中身が `*` の `.gitignore` を置くので、git には入りません。
+- 呼ぶ側の環境に目印 `DAIHON_AGENT` があってもなくても動きます。起動したエージェントには、ほかのコマンドと同じく目印が付きます（親にあればその値、無ければ `sakka-agent`）。
+
+`sakka sessions` は、そのリポジトリの問答を新しい順に、残っている質問と今回の差分の行つきで出します。`--json` では `sessions` の配列（1 つずつ `session`・`at`・`ok`・`questions`・`changes`・`approvals`・`commit`）を出します。
+
+```bash
+sakka brief brief.md --json --root path/to/product > out.json
+sakka sessions --root path/to/product
+```
+
 ## ビルドの情報
 
 `sakka build-info [--json]` は、実行ファイルを作ったときの commit（git が無ければ分からないと出す）、作ったときのソースの場所（スキルの文（`skills/`）を含むリポジトリ全体）、作ったときのソースのハッシュ、いまのソースのハッシュ、いまのソースと同じか（同じ／違う／比べられない）を出します。`kantoku build-info` と同じ形なので、Kantoku の修正ループが判定の前に、実行ファイルが古くないかを確かめられます。
@@ -98,8 +153,8 @@ sakka write --root path/to/product                              # Claude Code �
 | 環境変数 | 意味 |
 | :--- | :--- |
 | `SAKKA_AGENT` | `--agent` を省いたときのエージェント（`claude`・`codex`・`agy`。既定 `claude`） |
-| `SAKKA_AGENT_CMD` | 対話で起動するコマンドを丸ごと差し替える（`write`・`consult`） |
-| `SAKKA_AGENT_ONESHOT_CMD` | 非対話の 1 回の呼び出しのコマンドを差し替える（`add`。標準出力に答えを出すこと） |
+| `SAKKA_AGENT_CMD` | 対話で起動するコマンドを丸ごと差し替える（`write`・`consult`。`brief` では使わない） |
+| `SAKKA_AGENT_ONESHOT_CMD` | 非対話の 1 回の呼び出しのコマンドを差し替える（`add`・`brief`。標準出力に答えを出すこと） |
 
 コマンドはシェルと同じ規則で引数に分けてから、引数の中の次の文字列を置き換えます。`{prompt}` も `{prompt_file}` も無いときは、最後の引数にプロンプトの全文を足します。
 
@@ -114,11 +169,13 @@ sakka write --root path/to/product                              # Claude Code �
 
 既定のコマンド:
 
-| エージェント | 対話（`write`・`consult`） | 非対話（`add`） |
-| :--- | :--- | :--- |
-| claude | `claude --append-system-prompt {prompt} {kickoff}` | `claude -p --permission-mode plan {prompt}` |
-| codex | `codex {prompt}` | `codex exec --sandbox read-only {prompt}` |
-| agy | `agy {prompt}`（仮。確かめていない） | `agy --output-format text --sandbox {prompt}` |
+| エージェント | 対話（`write`・`consult`） | 非対話・読むだけ（`add`） | 書く 1 回きり（`brief`） |
+| :--- | :--- | :--- | :--- |
+| claude | `claude --append-system-prompt {prompt} {kickoff}` | `claude -p --permission-mode plan {prompt}` | `claude -p {prompt} --permission-mode acceptEdits --allowedTools "<下の一覧>"` |
+| codex | `codex {prompt}` | `codex exec --sandbox read-only {prompt}` | `codex exec --sandbox workspace-write {prompt}` |
+| agy | `agy {prompt}`（仮。確かめていない） | `agy --output-format text --sandbox {prompt}` | `agy --output-format text {prompt}`（仮。確かめていない） |
+
+書く 1 回きり（`sakka brief`）の既定は、ファイルの編集を許し、許すコマンドは下の「対話なしで回すとき」の一覧と同じです（Claude Code では `Read Edit Write Glob Grep` と、その一覧の `Bash(…)`）。`daihon check`・`daihon approve` は許さず、許しの確認を全部飛ばす形（`bypassPermissions`・`--dangerously-skip-permissions` など）も使いません。`sakka add` の既定（読むだけ）は変えていません。
 
 例（テスト用の偽のエージェント）:
 
@@ -171,6 +228,7 @@ src/summary.rs                     今回の差分（スナップショットか
 src/autocommit.rs                  締めの自動 commit（台本の中身だけ。必要なら git init）と、いちばん新しい sakka: の commit を探す
 src/install.rs                     スキルを入れる
 src/add.rs                         sakka add
+src/brief.rs                       sakka brief・sakka sessions（依頼のファイルの確かめ、sakka-questions の読み取り、問答の記録）
 src/build_info.rs, src/source_hash.rs, build.rs   sakka build-info（ビルドスクリプトが commit とソースのハッシュを実行ファイルに入れる）
 tests/cli.rs                       統合テスト（偽のエージェントのシェルスクリプトを差す。本物のモデルは呼ばない）
 tests/fixtures/example-v2/         Daihon の examples/v2 の写し

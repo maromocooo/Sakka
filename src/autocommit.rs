@@ -489,3 +489,14 @@ pub fn short(root: &Path, rev: &str) -> String {
         .map(|o| stdout_line(&o))
         .unwrap_or_else(|| rev.chars().take(7).collect())
 }
+
+/// HEAD の commit の番号（全桁）。commit が無い・git の管理下にないときは `None`。
+pub fn head_id(root: &Path) -> Option<String> {
+    git(root)
+        .args(["rev-parse", "-q", "--verify", "HEAD^{commit}"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| stdout_line(&o))
+        .filter(|s| !s.is_empty())
+}
