@@ -934,3 +934,130 @@ fn agent_mark_is_passed_on_every_entry() {
     let got = fs::read_to_string(&log).unwrap();
     assert_eq!(got.lines().collect::<Vec<_>>(), vec!["sakka-agent", "sakka-agent", "sakka-agent", "outer-test"], "{got}");
 }
+
+/// `sakka brief` の偽のエージェント: プロンプトと目印を控え、一覧に 1 行足し、聞きたかったことを 2 つ出す。
+const FAKE_BRIEF: &str = r#"#!/bin/sh
+set -e
+cp "$SAKKA_PROMPT_FILE" "$FAKE_DIR/prompt.txt"
+printf '%s\n' "${DAIHON_AGENT:-}" > "$FAKE_DIR/mark.txt"
+echo "$SAKKA_MODE" > "$FAKE_DIR/mode.txt"
+perl -0pi -e 's/\n## 見送り/\n- `session-rename` [P3] \@solo-dev: セッションの名前を後から変える\n\n## 見送り/' daihon/scenarios.md
+cat <<'OUT'
+足しました。
+
+```sakka-questions
+[
+  {"question": "名前に使える文字を絞りますか？", "recommend": "絞らない", "reason": "手間が少ない", "choices": ["絞る", "絞らない"]},
+  {"question": "一覧に古い名前も出しますか？", "recommend": "出さない", "reason": "一覧が長くなる"}
+]
+```
+OUT
+"#;
+
+fn brief_setup(brief: &str) -> (tempfile::TempDir, PathBuf, PathBuf, String) {
+    let (tmp, root) = example_copy();
+    git(&root, &["init", "-q"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["-c", "user.email=sakka-test@example.invalid", "commit", "-qm", "base"]);
+    let file = write_script(tmp.path(), "brief.md", brief);
+    let agent = write_script(tmp.path(), "agent.sh", FAKE_BRIEF);
+    (tmp, root, file, format!("sh {}", agent.display()))
+}
+
+fn json(o: &Output) -> serde_json::Value {
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("JSON でない（{e}）: {}\nstderr: {}", stdout(o), stderr(o)))
+}
+
+#[test]
+fn brief_writes_once_and_returns_the_fixed_shape() {
+    let (tmp, root, file, cmd) = brief_setup("## やってほしいこと\n目印の依頼: rename-7d3\n");
+    let dir = tmp.path().to_str().unwrap();
+    let o = sakka(&root, &["brief", file.to_str().unwrap(), "--json"], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("FAKE_DIR", dir)]);
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    assert_eq!(j["ok"], true);
+    assert_eq!(j["validate"]["errors"], 0);
+    assert!(j["changes"].as_array().unwrap().iter().any(|c| c.as_str().unwrap().starts_with("+ session-rename")));
+    let qs = j["questions"].as_array().unwrap();
+    assert_eq!(qs.len(), 2);
+    assert_eq!(qs[0]["question"], "名前に使える文字を絞りますか？");
+    assert_eq!(qs[0]["recommend"], "絞らない");
+    assert_eq!(qs[0]["choices"][1], "絞らない");
+    assert_ne!(qs[0]["id"], qs[1]["id"]);
+    assert_eq!(j["approvals"].as_array().unwrap().len(), 0);
+    // commit と問答の記録
+    assert_eq!(j["commit"]["made"], true);
+    assert_eq!(j["commit"]["id"].as_str().unwrap(), git_out(&root, &["rev-parse", "HEAD"]));
+    assert!(git_out(&root, &["log", "-1", "--format=%s"]).starts_with("sakka:"));
+    assert!(git_out(&root, &["ls-files", ".daihon"]).is_empty());
+    let sdir = PathBuf::from(j["session_dir"].as_str().unwrap());
+    assert!(sdir.starts_with(root.canonicalize().unwrap().join(".daihon")), "{}", sdir.display());
+    assert!(fs::read_to_string(sdir.join("brief.md")).unwrap().contains("目印の依頼: rename-7d3"));
+    assert!(fs::read_to_string(sdir.join("session.json")).unwrap().contains("名前に使える文字を絞りますか？"));
+    // プロンプト・目印・モード
+    let prompt = fs::read_to_string(tmp.path().join("prompt.txt")).unwrap();
+    assert!(prompt.contains("目印の依頼: rename-7d3") && prompt.contains("sakka-questions") && prompt.contains("# 1. Sakka のスキル"));
+    // 目印は、テストを走らせた環境に目印があればその値、無ければ sakka-agent。
+    let expected = std::env::var("DAIHON_AGENT").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "sakka-agent".into());
+    assert_eq!(fs::read_to_string(tmp.path().join("mark.txt")).unwrap().trim(), expected);
+    assert_eq!(fs::read_to_string(tmp.path().join("mode.txt")).unwrap().trim(), "brief");
+    // 人が読む文は標準エラーに出る
+    assert!(stderr(&o).contains("形式チェック（v2）"));
+
+    // sakka sessions
+    let s = sakka(&root, &["sessions", "--json"], &[]);
+    let sj = json(&s);
+    let list = sj["sessions"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["session"], j["session"]);
+    assert_eq!(list[0]["questions"].as_array().unwrap().len(), 2);
+    let text = stdout(&sakka(&root, &["sessions"], &[]));
+    assert!(text.contains("名前に使える文字を絞りますか？") && text.contains("session-rename"), "{text}");
+}
+
+#[test]
+fn brief_keeps_the_callers_mark_and_does_not_use_the_dialogue_command() {
+    let (tmp, root, file, cmd) = brief_setup("## 今回やってほしいこと\n1 行足す\n");
+    let dir = tmp.path().to_str().unwrap();
+    let o = sakka(
+        &root,
+        &["brief", file.to_str().unwrap(), "--json"],
+        &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("SAKKA_AGENT_CMD", "false"), ("FAKE_DIR", dir), ("DAIHON_AGENT", "caller-x")],
+    );
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    assert_eq!(fs::read_to_string(tmp.path().join("mark.txt")).unwrap().trim(), "caller-x");
+}
+
+#[test]
+fn brief_with_errors_does_not_commit() {
+    let (tmp, root, file, _) = brief_setup("## やってほしいこと\n壊す\n");
+    let agent = write_script(
+        tmp.path(),
+        "broken.sh",
+        "#!/bin/sh\nperl -0pi -e 's/\\n## 見送り/\\n- `session-broken` P1 solo-dev セッションを壊す\\n\\n## 見送り/' daihon/scenarios.md\n",
+    );
+    let head = git_out(&root, &["rev-parse", "HEAD"]);
+    let cmd = format!("sh {}", agent.display());
+    let o = sakka(&root, &["brief", file.to_str().unwrap(), "--json"], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd)]);
+    assert_eq!(o.status.code(), Some(1), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    assert_eq!(j["ok"], false);
+    assert!(j["validate"]["errors"].as_u64().unwrap() >= 1);
+    assert_eq!(j["commit"]["made"], false);
+    assert_eq!(j["questions"].as_array().unwrap().len(), 0);
+    assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn brief_refuses_a_bad_brief_without_starting_the_agent() {
+    let (tmp, root, file, cmd) = brief_setup("## メモ\n1 行\n");
+    let dir = tmp.path().to_str().unwrap();
+    let o = sakka(&root, &["brief", file.to_str().unwrap()], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("FAKE_DIR", dir)]);
+    assert_ne!(o.status.code(), Some(0));
+    assert!(stderr(&o).contains("やってほしいこと"), "{}", stderr(&o));
+    let missing = tmp.path().join("nothing.md");
+    let o = sakka(&root, &["brief", missing.to_str().unwrap(), "--json"], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("FAKE_DIR", dir)]);
+    assert_ne!(o.status.code(), Some(0));
+    assert_eq!(json(&o)["ok"], false);
+    assert!(!tmp.path().join("mark.txt").exists() && !tmp.path().join("prompt.txt").exists());
+}

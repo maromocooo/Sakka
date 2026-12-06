@@ -73,6 +73,47 @@ const SEP: &str = "\n\n==========\n\n";
 pub fn build(ws: &Workspace, req: &Request) -> Result<String> {
     let mode = req.mode();
     let session = session_section(ws, req, mode)?;
+    Ok(assemble(ws, &session))
+}
+
+/// 依頼のファイルで 1 回だけ書く（`sakka brief`）ときのプロンプト。
+/// スキル・今の台本の要約・形式の仕様に、依頼の本文と、聞きたかったことの出し方（`sakka-questions` の囲み）を入れる。
+pub fn build_brief(ws: &Workspace, brief: &str) -> String {
+    assemble(ws, &brief_section(ws, brief))
+}
+
+/// エージェントが聞きたかったことを出す囲みの情報文字列。
+pub const QUESTIONS_FENCE: &str = "sakka-questions";
+
+fn brief_section(ws: &Workspace, brief: &str) -> String {
+    let mut out = String::new();
+    let dir = ws.script_dir();
+    out.push_str("- モード: **依頼で 1 回だけ書く**（対話なし。ユーザーに問いかけても、この回のうちに答えは返らない）\n");
+    let _ = writeln!(out, "- 台本ディレクトリ: `{dir}/`");
+    out.push_str(
+        "\n進め方: 下の「依頼の本文」を、ユーザーの依頼として読む。スキルの決まり（書いてよい範囲、ペルソナを先に、使う人のいない機能は入れない、\
+         機械的に決めること）に従って、依頼から決められる分だけ台本を書く。決めるのにユーザーの答えが要ることは、推しの案があっても勝手に決めずに、\
+         最後に「聞きたかったことの出し方」の形で出す（あとで答えを渡されて続きを書く）。\n\
+         承認と人の確認は記録しない（`daihon check`・`daihon approve` は打たない。ペルソナを足した・変えたときの承認の案内は Sakka が出す）。\n\
+         台本のメモに依頼や答えを写すときは、個人の情報（名前、連絡先、メールの中身など）を入れない。\n\
+         形式チェックと今回の差分は、終わったあとに Sakka が出す。最後の答えは、したことの短い報告と、聞きたかったことの囲みだけでよい。\n",
+    );
+    let fence = if brief.contains("````") { "``````" } else { "````" };
+    let _ = writeln!(out, "\n## 依頼の本文\n\n{fence}markdown\n{}\n{fence}", brief.trim_end());
+    let _ = writeln!(
+        out,
+        "\n## 聞きたかったことの出し方\n\n\
+         聞きたかったことがあれば、最後の答えの中に、情報文字列が `{QUESTIONS_FENCE}` のコードの囲みを 1 つ置き、JSON の配列で出す。\
+         1 つずつ `question`（問い）・`recommend`（推しの答え）・`reason`（推す理由）を書き、選ぶ形の問いなら `choices`（選択肢の配列）も書く。\
+         聞きたいことが無ければ、囲みは出さない。\n\n\
+         ```{QUESTIONS_FENCE}\n\
+         [\n  {{\"question\": \"…ですか？\", \"recommend\": \"…\", \"reason\": \"…\", \"choices\": [\"…\", \"…\"]}}\n]\n\
+         ```"
+    );
+    out
+}
+
+fn assemble(ws: &Workspace, session: &str) -> String {
     let mut out = String::new();
     out.push_str("# Sakka として台本を書く\n\n");
     out.push_str(
@@ -88,7 +129,7 @@ pub fn build(ws: &Workspace, req: &Request) -> Result<String> {
     out.push_str(&skill::render_for_prompt());
     out.push_str(SEP);
     out.push_str("# 2. このセッションでやること\n\n");
-    out.push_str(&session);
+    out.push_str(session);
     out.push_str(SEP);
     out.push_str("# 3. 今の台本\n\n");
     out.push_str(&render_summary(ws));
@@ -98,7 +139,7 @@ pub fn build(ws: &Workspace, req: &Request) -> Result<String> {
     if !out.ends_with('\n') {
         out.push('\n');
     }
-    Ok(out)
+    out
 }
 
 fn closing_note(out: &mut String) {

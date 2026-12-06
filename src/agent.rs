@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail};
 
 /// 対話で起動するコマンドを丸ごと差し替える環境変数。
 pub const ENV_AGENT_CMD: &str = "SAKKA_AGENT_CMD";
-/// 1 回だけの非対話の呼び出し（`sakka add`）のコマンドを差し替える環境変数。
+/// 1 回だけの非対話の呼び出し（`sakka add`・`sakka brief`）のコマンドを差し替える環境変数。
 pub const ENV_ONESHOT_CMD: &str = "SAKKA_AGENT_ONESHOT_CMD";
 /// `--agent` を省いたときのエージェント。
 pub const ENV_AGENT: &str = "SAKKA_AGENT";
@@ -86,7 +86,26 @@ impl AgentKind {
         };
         v.iter().map(ToString::to_string).collect()
     }
+
+    /// 書く 1 回きり（`sakka brief`）の既定のテンプレート。
+    ///
+    /// ファイルの編集は許すが、許すコマンドに人の記録（`daihon check`・`daihon approve`）は入れない。
+    /// 許しの確認を全部飛ばす形（`bypassPermissions`・`--dangerously-skip-permissions` など）は使わない。
+    /// `sakka add` の既定（読むだけ。[`AgentKind::oneshot_template`]）とは別に持つ。
+    pub fn oneshot_write_template(self) -> Vec<String> {
+        let v: &[&str] = match self {
+            // `--allowedTools` は値を続けて取るので、プロンプトはその前に置く。
+            AgentKind::Claude => &["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits", "--allowedTools", WRITE_ALLOWED_TOOLS],
+            AgentKind::Codex => &["codex", "exec", "--sandbox", "workspace-write", "{prompt}"],
+            // 【仮決め】agy の書く 1 回きりの起動の仕方は確かめていない。合わなければ SAKKA_AGENT_ONESHOT_CMD で差し替える。
+            AgentKind::Agy => &["agy", "--output-format", "text", "{prompt}"],
+        };
+        v.iter().map(ToString::to_string).collect()
+    }
 }
+
+/// 書く 1 回きりで Claude Code に許す道具（人の記録の `daihon check`・`daihon approve` は入れない）。
+pub const WRITE_ALLOWED_TOOLS: &str = "Read Edit Write Glob Grep Bash(daihon status:*) Bash(daihon validate:*) Bash(daihon diff:*) Bash(daihon spec:*) Bash(daihon init:*) Bash(sakka validate:*) Bash(sakka summary:*) Bash(sakka prompt:*) Bash(kantoku spike list:*) Bash(kantoku manual:*) Bash(git status:*) Bash(git diff:*) Bash(git log:*)";
 
 /// 環境変数のテンプレート（あれば）を引数に分ける。
 fn template_from_env(var: &str) -> Result<Option<Vec<String>>> {
@@ -107,6 +126,11 @@ pub fn interactive_command(kind: AgentKind) -> Result<Vec<String>> {
 /// 非対話のテンプレート（`SAKKA_AGENT_ONESHOT_CMD` があればそれ）。
 pub fn oneshot_command(kind: AgentKind) -> Result<Vec<String>> {
     Ok(template_from_env(ENV_ONESHOT_CMD)?.unwrap_or_else(|| kind.oneshot_template()))
+}
+
+/// 書く 1 回きりのテンプレート（`SAKKA_AGENT_ONESHOT_CMD` があればそれ。`SAKKA_AGENT_CMD` は使わない）。
+pub fn oneshot_write_command(kind: AgentKind) -> Result<Vec<String>> {
+    Ok(template_from_env(ENV_ONESHOT_CMD)?.unwrap_or_else(|| kind.oneshot_write_template()))
 }
 
 /// 置き換えに使う値。
@@ -204,6 +228,24 @@ pub fn run_oneshot(template: &[String], prompt: &str, root: &Path) -> Result<Str
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// 1 回きりの呼び出しの結果（終了の状態と標準出力）。
+#[derive(Debug)]
+pub struct OneshotOutput {
+    pub status: ExitStatus,
+    pub stdout: String,
+}
+
+/// エージェントを 1 回だけ非対話で呼ぶ（`mode` は `SAKKA_MODE` に渡す）。標準出力を集め、標準エラーはそのまま流す。
+/// 失敗の終了コードでもエラーにせず、呼んだ側が決める。
+pub fn run_oneshot_capture(template: &[String], prompt: &str, root: &Path, mode: &str) -> Result<OneshotOutput> {
+    let file = PromptFile::create(prompt)?;
+    let args = expand(template, &Vars { prompt, prompt_file: &file.path, kickoff: "", root });
+    let mut cmd = command_for(&args, root, &file.path, mode)?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    let out = cmd.output().map_err(|e| spawn_error(&args[0], e))?;
+    Ok(OneshotOutput { status: out.status, stdout: String::from_utf8_lossy(&out.stdout).into_owned() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +300,22 @@ mod tests {
         for k in [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy] {
             assert!(k.interactive_template().iter().any(|a| a == "{prompt}"));
             assert!(k.oneshot_template().iter().any(|a| a == "{prompt}"));
+            assert!(k.oneshot_write_template().iter().any(|a| a == "{prompt}"));
         }
+    }
+
+    #[test]
+    fn write_template_never_allows_human_records_or_skips_permissions() {
+        for k in [AgentKind::Claude, AgentKind::Codex, AgentKind::Agy] {
+            for a in k.oneshot_write_template() {
+                for bad in ["plan", "bypassPermissions", "dangerously", "daihon check", "daihon approve", "danger-full-access"] {
+                    assert!(!a.contains(bad), "{k:?} の書く 1 回きりの引数に {bad} がある: {a}");
+                }
+            }
+        }
+        let claude = AgentKind::Claude.oneshot_write_template();
+        assert!(claude.iter().any(|a| a == "-p") && claude.iter().any(|a| a == "acceptEdits"));
+        // sakka add の既定は読むだけのまま。
+        assert!(AgentKind::Claude.oneshot_template().iter().any(|a| a == "plan"));
     }
 }

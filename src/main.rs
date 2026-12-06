@@ -11,7 +11,8 @@ use sakka::install::{self, Target};
 use sakka::prompt::{self, Mode, Request};
 use sakka::summary::{self, Summary};
 use sakka::add;
-use sakka::autocommit::{self, RepoState, Skip};
+use sakka::autocommit::{self, Outcome, RepoState, Skip};
+use sakka::brief;
 use daihon_core::Project;
 
 mod build_info;
@@ -73,6 +74,26 @@ enum Cmd {
         yes: bool,
         #[command(flatten)]
         agent: AgentArg,
+    },
+    /// 依頼のファイルを渡して、対話なしで 1 回だけエージェントに台本を書かせる。終わったら形式チェックと今回の差分を出す。
+    ///
+    /// 依頼のファイルは Markdown で、見出しの文に「やってほしいこと」を含む `## ` 見出しが要る。
+    /// エージェントの聞きたかったことは `sakka-questions` の囲みから読み、問答の記録（`.daihon/` の下。git に入れない）に残す。
+    /// 起動するコマンドは SAKKA_AGENT_ONESHOT_CMD で差し替えられる（SAKKA_AGENT_CMD は使わない）。
+    Brief {
+        /// 依頼のファイル（Markdown）。
+        file: PathBuf,
+        /// 標準出力に 1 つの JSON のオブジェクトだけを出す（人が読む文は標準エラーに出す）。
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        agent: AgentArg,
+    },
+    /// そのリポジトリの問答（`sakka brief` の記録）を、新しい順に、残っている質問と今回の差分の行つきで出す。
+    Sessions {
+        /// 1 つの JSON のオブジェクト（`sessions` の配列）で出す。
+        #[arg(long)]
+        json: bool,
     },
     /// 実行ファイルを作ったときの commit とソースのハッシュを出し、いまのソースと同じかを比べる（SAKKA_BUILD_SOURCE で比べる場所を差し替えられる）。
     BuildInfo {
@@ -143,6 +164,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(exit_for(&ws))
         }
         Cmd::Add { request, yes, agent } => cmd_add(&root, &request, yes, &agent),
+        Cmd::Brief { file, json, agent } => cmd_brief(&root, &file, json, &agent),
+        Cmd::Sessions { json } => cmd_sessions(&root, json),
         Cmd::BuildInfo { json } => {
             build_info::run(json);
             Ok(ExitCode::SUCCESS)
@@ -326,4 +349,196 @@ fn cmd_add(root: &Path, request: &str, yes: bool, args: &AgentArg) -> Result<Exi
     let committed = commit_script(&after, &start, args.no_commit.then_some(Skip::NoCommitFlag), "add");
     print_skill_dir_notices(&after);
     Ok(if committed { exit_for(&after) } else { ExitCode::from(1) })
+}
+
+/// 人が読む文の出し先（`--json` のときは標準エラー）。
+struct Say {
+    to_stderr: bool,
+}
+
+impl Say {
+    fn text(&self, s: &str) {
+        if self.to_stderr {
+            eprint!("{s}");
+        } else {
+            print!("{s}");
+        }
+    }
+
+    fn line(&self, s: &str) {
+        self.text(&format!("{s}\n"));
+    }
+}
+
+fn print_json(v: &serde_json::Value) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()));
+}
+
+fn cmd_brief(root: &Path, file: &Path, json: bool, args: &AgentArg) -> Result<ExitCode> {
+    let say = Say { to_stderr: json };
+    // 依頼のファイルの形を確かめてから起動する（無い・空・見出しが無ければ起動しない）。
+    let prepared = (|| -> Result<_> {
+        let text = brief::read_brief(file)?;
+        let kind = AgentKind::resolve(args.agent)?;
+        let template = agent::oneshot_write_command(kind)?;
+        let ws = Workspace::open(root)?;
+        Ok((text, template, ws))
+    })();
+    let (text, template, ws) = match prepared {
+        Ok(v) => v,
+        Err(e) => {
+            if json {
+                print_json(&serde_json::json!({ "ok": false, "error": format!("{e:#}") }));
+            }
+            eprintln!("エラー: {e:#}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+
+    let start = autocommit::Before::capture(&ws.root, &ws.script_dir());
+    let human_mark = summary::HumanLogMark::capture(&ws.root);
+    let (session, at, session_dir) = brief::start_session(&ws, &text)?;
+    let prompt_text = prompt::build_brief(&ws, &text);
+    say.line(&format!("Sakka: `{}` を対話なしで 1 回だけ起動します（問答 {session}）。終わったら形式チェックと今回の差分を出します。", template[0]));
+    let run = agent::run_oneshot_capture(&template, &prompt_text, &ws.root, "brief")?;
+    let agent_ok = run.status.success();
+    if !agent_ok {
+        say.line(&format!("注意: エージェントが終了コード {:?} で終わりました。", run.status.code()));
+    }
+
+    let after = Workspace::open(&ws.root)?;
+    say.line("── Sakka の締め ──");
+    say.text(&summary::render_validation(&after));
+    let counts = after
+        .project
+        .as_ref()
+        .map(|p| brief::ValidateCounts { errors: p.report.errors(), warnings: p.report.warnings() })
+        .unwrap_or_default();
+    let mut changes: Vec<String> = Vec::new();
+    let mut approvals: Vec<String> = Vec::new();
+    if let Some(project) = after.v2() {
+        let old = Project::load_v2_or_empty(&start.snapshot, &project.script.dir);
+        let diff = Summary::new(&old, project);
+        say.text(&diff.render("起動の前と比べて"));
+        changes = daihon_core::render_diff(&diff.entries).lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect();
+        approvals = diff.personas.iter().map(|p| format!("daihon approve persona {p}")).collect();
+        let changed = summary::state_changes(&start.snapshot, &summary::snapshot(&after.root, &project.script.dir), &project.script.dir);
+        let (human, other) = summary::split_human_records(&after.root, &human_mark, changed);
+        if !other.is_empty() {
+            say.line("注意: Sakka が書かない場所（state/）が起動のあいだに変わりました。意図しない変更なら元に戻してください:");
+            for c in other {
+                say.line(&format!("  {c}"));
+            }
+        }
+        if !human.is_empty() {
+            say.line("人の記録が起動のあいだにありました（daihon check・daihon approve・ページのボタン。戻さなくてかまいません）:");
+            for c in human {
+                say.line(&format!("  {c}"));
+            }
+        }
+    }
+
+    // 形式チェックのエラーが残ったら commit しない。エラーが 0 なら、質問が残っていても commit する。
+    let skip = if args.no_commit {
+        Some(Skip::NoCommitFlag)
+    } else if !agent_ok {
+        Some(Skip::AgentFailed)
+    } else if counts.errors > 0 {
+        Some(Skip::ValidationErrors)
+    } else {
+        None
+    };
+    let mut commit = brief::CommitInfo::default();
+    let mut commit_failed = false;
+    match (skip, after.v2()) {
+        (Some(skip), _) => say.line(skip.message()),
+        (None, None) => {}
+        (None, Some(project)) => {
+            let include_config = !start.config_existed && after.has_config_file;
+            let session_old = Project::load_v2_or_empty(&start.snapshot, &project.script.dir);
+            match autocommit::commit(&after.root, &project.script.dir, project, Some(&session_old), include_config, start.gitignore_clean, "brief") {
+                Ok(report) => {
+                    say.text(&report.render());
+                    if matches!(report.outcome, Outcome::Committed { .. }) {
+                        commit = brief::CommitInfo { made: true, id: autocommit::head_id(&after.root) };
+                    }
+                }
+                Err(e) => {
+                    say.line(&format!("台本の変更を commit できませんでした: {e:#}"));
+                    commit_failed = true;
+                }
+            }
+        }
+    }
+    for line in autocommit::skill_dir_notices(&after.root) {
+        say.line(&line);
+    }
+
+    let (questions, notes) = brief::parse_questions(&run.stdout);
+    for n in &notes {
+        say.line(&format!("注意: {n}"));
+    }
+    let ok = counts.errors == 0;
+    let record = brief::SessionRecord {
+        session: session.clone(),
+        at,
+        ok,
+        validate: counts,
+        questions: questions.clone(),
+        changes: changes.clone(),
+        approvals: approvals.clone(),
+        commit: commit.clone(),
+    };
+    brief::save_session(&session_dir, &record, &run.stdout)?;
+
+    if questions.is_empty() {
+        say.line("聞きたかったこと: なし");
+    } else {
+        say.line("聞きたかったこと:");
+        for q in &questions {
+            say.line(&format!("  [{}] {}（推し: {}。理由: {}）", q.id, q.question, q.recommend, q.reason));
+        }
+    }
+    say.line(&format!("問答の記録: {}", session_dir.display()));
+
+    if json {
+        print_json(&serde_json::json!({
+            "ok": ok,
+            "validate": { "errors": counts.errors, "warnings": counts.warnings },
+            "changes": changes,
+            "questions": questions,
+            "approvals": approvals,
+            "commit": { "made": commit.made, "id": commit.id },
+            "session": session,
+            "session_dir": session_dir.display().to_string(),
+            "agent": { "exit_code": run.status.code(), "success": agent_ok },
+            "notes": notes,
+        }));
+    }
+    Ok(if ok && agent_ok && !commit_failed { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+fn cmd_sessions(root: &Path, json: bool) -> Result<ExitCode> {
+    let ws = Workspace::open(root)?;
+    let records = brief::list_sessions(&ws);
+    if json {
+        let sessions: Vec<serde_json::Value> = records
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "session": r.session,
+                    "at": r.at,
+                    "ok": r.ok,
+                    "questions": r.questions,
+                    "changes": r.changes,
+                    "approvals": r.approvals,
+                    "commit": { "made": r.commit.made, "id": r.commit.id },
+                })
+            })
+            .collect();
+        print_json(&serde_json::json!({ "sessions": sessions }));
+    } else {
+        print!("{}", brief::render_sessions(&records));
+    }
+    Ok(ExitCode::SUCCESS)
 }
