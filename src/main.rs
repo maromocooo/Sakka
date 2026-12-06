@@ -13,6 +13,7 @@ use sakka::summary::{self, Summary};
 use sakka::add;
 use sakka::autocommit::{self, Outcome, RepoState, Skip};
 use sakka::brief;
+use sakka::answer;
 use daihon_core::Project;
 
 mod build_info;
@@ -89,7 +90,25 @@ enum Cmd {
         #[command(flatten)]
         agent: AgentArg,
     },
-    /// そのリポジトリの問答（`sakka brief` の記録）を、新しい順に、残っている質問と今回の差分の行つきで出す。
+    /// `sakka brief` が返した質問に答えを渡して、前の問答を踏まえて台本の続きを 1 回だけ書かせる。
+    ///
+    /// 答えのファイルは JSON で、`answers` の配列に、1 つずつ `id`（質問の id）・`answer`（yes・no・other）・
+    /// `text`（文。other のときは必須）・`by`（owner＝本人・proxy＝代理）を持つ。
+    /// エージェントの会話を続ける機能は使わず、問答の記録（依頼・前の質問・答え）と今の台本を材料に新しく 1 回起動する。
+    /// 起動の口・目印・形式チェック・commit・`--json` の出力の形は `sakka brief` と同じ。
+    Answer {
+        /// 答えのファイル（JSON）。
+        file: PathBuf,
+        /// 問答の id（`sakka brief` の出力の `session`、または `sakka sessions` に出る id）。
+        #[arg(long)]
+        session: String,
+        /// 標準出力に 1 つの JSON のオブジェクトだけを出す（人が読む文は標準エラーに出す）。
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        agent: AgentArg,
+    },
+    /// そのリポジトリの問答（`sakka brief`・`sakka answer` の記録）を、新しい順に、残っている質問と今回の差分の行つきで出す。
     Sessions {
         /// 1 つの JSON のオブジェクト（`sessions` の配列）で出す。
         #[arg(long)]
@@ -165,6 +184,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Add { request, yes, agent } => cmd_add(&root, &request, yes, &agent),
         Cmd::Brief { file, json, agent } => cmd_brief(&root, &file, json, &agent),
+        Cmd::Answer { file, session, json, agent } => cmd_answer(&root, &file, &session, json, &agent),
         Cmd::Sessions { json } => cmd_sessions(&root, json),
         Cmd::BuildInfo { json } => {
             build_info::run(json);
@@ -374,33 +394,27 @@ fn print_json(v: &serde_json::Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()));
 }
 
-fn cmd_brief(root: &Path, file: &Path, json: bool, args: &AgentArg) -> Result<ExitCode> {
-    let say = Say { to_stderr: json };
-    // 依頼のファイルの形を確かめてから起動する（無い・空・見出しが無ければ起動しない）。
-    let prepared = (|| -> Result<_> {
-        let text = brief::read_brief(file)?;
-        let kind = AgentKind::resolve(args.agent)?;
-        let template = agent::oneshot_write_command(kind)?;
-        let ws = Workspace::open(root)?;
-        Ok((text, template, ws))
-    })();
-    let (text, template, ws) = match prepared {
-        Ok(v) => v,
-        Err(e) => {
-            if json {
-                print_json(&serde_json::json!({ "ok": false, "error": format!("{e:#}") }));
-            }
-            eprintln!("エラー: {e:#}");
-            return Ok(ExitCode::from(2));
-        }
-    };
+/// `sakka brief`・`sakka answer` の 1 回の起動の結果（締めまで済んだもの）。
+struct Round {
+    counts: brief::ValidateCounts,
+    changes: Vec<String>,
+    approvals: Vec<String>,
+    commit: brief::CommitInfo,
+    commit_failed: bool,
+    agent_ok: bool,
+    exit_code: Option<i32>,
+    stdout: String,
+    /// 今回エージェントが出した質問（id は `q1` からの仮の番号）。
+    questions: Vec<brief::Question>,
+    notes: Vec<String>,
+}
 
+/// エージェントを対話なしで 1 回だけ起動し、形式チェック・今回の差分・commit まで済ませる（`brief`・`answer` で同じ）。
+fn run_round(ws: &Workspace, template: &[String], prompt_text: &str, args: &AgentArg, say: &Say, mode: &str, session: &str) -> Result<Round> {
     let start = autocommit::Before::capture(&ws.root, &ws.script_dir());
     let human_mark = summary::HumanLogMark::capture(&ws.root);
-    let (session, at, session_dir) = brief::start_session(&ws, &text)?;
-    let prompt_text = prompt::build_brief(&ws, &text);
     say.line(&format!("Sakka: `{}` を対話なしで 1 回だけ起動します（問答 {session}）。終わったら形式チェックと今回の差分を出します。", template[0]));
-    let run = agent::run_oneshot_capture(&template, &prompt_text, &ws.root, "brief")?;
+    let run = agent::run_oneshot_capture(template, prompt_text, &ws.root, mode)?;
     let agent_ok = run.status.success();
     if !agent_ok {
         say.line(&format!("注意: エージェントが終了コード {:?} で終わりました。", run.status.code()));
@@ -456,7 +470,7 @@ fn cmd_brief(root: &Path, file: &Path, json: bool, args: &AgentArg) -> Result<Ex
         (None, Some(project)) => {
             let include_config = !start.config_existed && after.has_config_file;
             let session_old = Project::load_v2_or_empty(&start.snapshot, &project.script.dir);
-            match autocommit::commit(&after.root, &project.script.dir, project, Some(&session_old), include_config, start.gitignore_clean, "brief") {
+            match autocommit::commit(&after.root, &project.script.dir, project, Some(&session_old), include_config, start.gitignore_clean, mode) {
                 Ok(report) => {
                     say.text(&report.render());
                     if matches!(report.outcome, Outcome::Committed { .. }) {
@@ -478,44 +492,148 @@ fn cmd_brief(root: &Path, file: &Path, json: bool, args: &AgentArg) -> Result<Ex
     for n in &notes {
         say.line(&format!("注意: {n}"));
     }
-    let ok = counts.errors == 0;
-    let record = brief::SessionRecord {
-        session: session.clone(),
-        at,
-        ok,
-        validate: counts,
-        questions: questions.clone(),
-        changes: changes.clone(),
-        approvals: approvals.clone(),
-        commit: commit.clone(),
-    };
-    brief::save_session(&session_dir, &record, &run.stdout)?;
+    Ok(Round {
+        counts,
+        changes,
+        approvals,
+        commit,
+        commit_failed,
+        agent_ok,
+        exit_code: run.status.code(),
+        stdout: run.stdout,
+        questions,
+        notes,
+    })
+}
 
+/// 起動の前に断るとき（`--json` なら `ok: false` の JSON も出す）。終了コードは 2。
+fn refuse(json: bool, e: &anyhow::Error) -> ExitCode {
+    if json {
+        print_json(&serde_json::json!({ "ok": false, "error": format!("{e:#}") }));
+    }
+    eprintln!("エラー: {e:#}");
+    ExitCode::from(2)
+}
+
+/// 締めの最後の、残っている質問と記録の場所の表示と、`--json` の出力（`brief`・`answer` で同じ形）。
+fn finish_round(say: &Say, json: bool, round: &Round, questions: &[brief::Question], session: &str, session_dir: &Path, heading: &str) -> ExitCode {
     if questions.is_empty() {
-        say.line("聞きたかったこと: なし");
+        say.line(&format!("{heading}: なし"));
     } else {
-        say.line("聞きたかったこと:");
-        for q in &questions {
+        say.line(&format!("{heading}:"));
+        for q in questions {
             say.line(&format!("  [{}] {}（推し: {}。理由: {}）", q.id, q.question, q.recommend, q.reason));
         }
     }
     say.line(&format!("問答の記録: {}", session_dir.display()));
-
+    let ok = round.counts.errors == 0;
     if json {
         print_json(&serde_json::json!({
             "ok": ok,
-            "validate": { "errors": counts.errors, "warnings": counts.warnings },
-            "changes": changes,
+            "validate": { "errors": round.counts.errors, "warnings": round.counts.warnings },
+            "changes": round.changes,
             "questions": questions,
-            "approvals": approvals,
-            "commit": { "made": commit.made, "id": commit.id },
+            "approvals": round.approvals,
+            "commit": { "made": round.commit.made, "id": round.commit.id },
             "session": session,
             "session_dir": session_dir.display().to_string(),
-            "agent": { "exit_code": run.status.code(), "success": agent_ok },
-            "notes": notes,
+            "agent": { "exit_code": round.exit_code, "success": round.agent_ok },
+            "notes": round.notes,
         }));
     }
-    Ok(if ok && agent_ok && !commit_failed { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    if ok && round.agent_ok && !round.commit_failed { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+fn cmd_brief(root: &Path, file: &Path, json: bool, args: &AgentArg) -> Result<ExitCode> {
+    let say = Say { to_stderr: json };
+    // 依頼のファイルの形を確かめてから起動する（無い・空・見出しが無ければ起動しない）。
+    let prepared = (|| -> Result<_> {
+        let text = brief::read_brief(file)?;
+        let kind = AgentKind::resolve(args.agent)?;
+        let template = agent::oneshot_write_command(kind)?;
+        let ws = Workspace::open(root)?;
+        Ok((text, template, ws))
+    })();
+    let (text, template, ws) = match prepared {
+        Ok(v) => v,
+        Err(e) => return Ok(refuse(json, &e)),
+    };
+
+    let (session, at, session_dir) = brief::start_session(&ws, &text)?;
+    let prompt_text = prompt::build_brief(&ws, &text);
+    let round = run_round(&ws, &template, &prompt_text, args, &say, "brief", &session)?;
+    let questions = round.questions.clone();
+    let record = brief::SessionRecord {
+        session: session.clone(),
+        at: at.clone(),
+        ok: round.counts.errors == 0,
+        validate: round.counts,
+        questions: questions.clone(),
+        changes: round.changes.clone(),
+        approvals: round.approvals.clone(),
+        commit: round.commit.clone(),
+        asked: questions.clone(),
+        answers: Vec::new(),
+        round: 1,
+        updated: Some(at),
+    };
+    brief::save_session(&session_dir, &record, &round.stdout)?;
+    Ok(finish_round(&say, json, &round, &questions, &session, &session_dir, "聞きたかったこと"))
+}
+
+fn cmd_answer(root: &Path, file: &Path, session: &str, json: bool, args: &AgentArg) -> Result<ExitCode> {
+    let say = Say { to_stderr: json };
+    // 答えのファイルと問答を、起動の前に全部確かめる（合わなければ起動せず、何も書き換えない）。
+    let prepared = (|| -> Result<_> {
+        let ws = Workspace::open(root)?;
+        let (record, dir) = brief::load_session(&ws, session)?;
+        let answers = answer::read_answers(file, &record)?;
+        let brief_text = std::fs::read_to_string(dir.join(brief::BRIEF_FILE))
+            .map_err(|e| anyhow::anyhow!("問答 {session} の依頼の本文を読めません: {}（{e}）", dir.join(brief::BRIEF_FILE).display()))?;
+        let kind = AgentKind::resolve(args.agent)?;
+        let template = agent::oneshot_write_command(kind)?;
+        Ok((ws, record, dir, answers, brief_text, template))
+    })();
+    let (ws, record, session_dir, answers, brief_text, template) = match prepared {
+        Ok(v) => v,
+        Err(e) => return Ok(refuse(json, &e)),
+    };
+
+    let now = brief::now_rfc3339();
+    let this_round = record.round.max(1) + 1;
+    let asked = record.all_asked();
+    let new_answers = answer::to_records(&answers, &record, &now, this_round);
+    let unanswered = answer::unanswered(&record, &answers);
+    let prompt_text = prompt::build_answer(
+        &ws,
+        &prompt::AnswerInput { brief: &brief_text, asked: &asked, earlier: &record.answers, now: &new_answers, unanswered: &unanswered },
+    );
+    let round = run_round(&ws, &template, &prompt_text, args, &say, "answer", session)?;
+
+    // 残る質問: 答えていない前の質問（前と同じ id）と、今回出た新しい質問（前の id と重ならない id）。
+    let fresh = brief::renumber_after(round.questions.clone(), &asked);
+    let mut questions = unanswered;
+    questions.extend(fresh.iter().cloned());
+    let mut all_asked = asked;
+    all_asked.extend(fresh);
+    let mut all_answers = record.answers.clone();
+    all_answers.extend(new_answers);
+    let updated = brief::SessionRecord {
+        session: record.session.clone(),
+        at: record.at.clone(),
+        ok: round.counts.errors == 0,
+        validate: round.counts,
+        questions: questions.clone(),
+        changes: round.changes.clone(),
+        approvals: round.approvals.clone(),
+        commit: round.commit.clone(),
+        asked: all_asked,
+        answers: all_answers,
+        round: this_round,
+        updated: Some(now),
+    };
+    brief::save_session(&session_dir, &updated, &round.stdout)?;
+    Ok(finish_round(&say, json, &round, &questions, session, &session_dir, "残っている質問"))
 }
 
 fn cmd_sessions(root: &Path, json: bool) -> Result<ExitCode> {

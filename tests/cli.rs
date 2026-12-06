@@ -1061,3 +1061,132 @@ fn brief_refuses_a_bad_brief_without_starting_the_agent() {
     assert_eq!(json(&o)["ok"], false);
     assert!(!tmp.path().join("mark.txt").exists() && !tmp.path().join("prompt.txt").exists());
 }
+
+/// `sakka answer` の偽のエージェント: プロンプトを控え、起動の数を数え、一覧に 1 行足し、新しい質問を 1 つ出す。
+const FAKE_ANSWER: &str = r#"#!/bin/sh
+set -e
+cp "$SAKKA_PROMPT_FILE" "$FAKE_DIR/prompt2.txt"
+echo called >> "$FAKE_DIR/calls2"
+echo "$SAKKA_MODE" > "$FAKE_DIR/mode2.txt"
+perl -0pi -e 's/\n## 見送り/\n- `session-tag` [P3] \@solo-dev: セッションにタグを付けて探す\n\n## 見送り/' daihon/scenarios.md
+cat <<'OUT'
+足しました。
+
+```sakka-questions
+[{"question": "タグの色を選べるようにしますか？", "recommend": "選べない", "reason": "まずは 1 色で足りる"}]
+```
+OUT
+"#;
+
+/// brief まで済ませる。戻り値は（一時ディレクトリ、リポジトリ、問答の id、Q1、Q2）。
+fn answer_setup() -> (tempfile::TempDir, PathBuf, String, String, String) {
+    let (tmp, root, file, cmd) = brief_setup("## やってほしいこと\n目印の依頼: rename-7d3\n");
+    let dir = tmp.path().to_str().unwrap().to_string();
+    let o = sakka(&root, &["brief", file.to_str().unwrap(), "--json"], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("FAKE_DIR", &dir)]);
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    let s = j["session"].as_str().unwrap().to_string();
+    let q1 = j["questions"][0]["id"].as_str().unwrap().to_string();
+    let q2 = j["questions"][1]["id"].as_str().unwrap().to_string();
+    (tmp, root, s, q1, q2)
+}
+
+#[test]
+fn answer_writes_the_rest_and_keeps_only_open_questions() {
+    let (tmp, root, s, q1, q2) = answer_setup();
+    let dir = tmp.path().to_str().unwrap();
+    let agent = write_script(tmp.path(), "agent2.sh", FAKE_ANSWER);
+    let cmd = format!("sh {}", agent.display());
+    let answers = write_script(
+        tmp.path(),
+        "answers.json",
+        &format!(r#"{{"answers": [{{"id": "{q1}", "answer": "other", "text": "名前は 40 文字までにする", "by": "proxy"}}]}}"#),
+    );
+    let o = sakka(&root, &["answer", answers.to_str().unwrap(), "--session", &s, "--json"], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("FAKE_DIR", dir)]);
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    assert_eq!(j["ok"], true);
+    assert_eq!(j["session"], s.as_str());
+    assert_eq!(j["commit"]["made"], true);
+    assert!(j["changes"].as_array().unwrap().iter().any(|c| c.as_str().unwrap().starts_with("+ session-tag")));
+    let qs = j["questions"].as_array().unwrap();
+    assert_eq!(qs.len(), 2, "{j}");
+    assert_eq!(qs[0]["id"], q2.as_str());
+    assert_eq!(qs[0]["question"], "一覧に古い名前も出しますか？");
+    assert_eq!(qs[1]["question"], "タグの色を選べるようにしますか？");
+    assert!(qs[1]["id"] != q1.as_str() && qs[1]["id"] != q2.as_str());
+    assert_eq!(fs::read_to_string(tmp.path().join("calls2")).unwrap().lines().count(), 1);
+    assert_eq!(fs::read_to_string(tmp.path().join("mode2.txt")).unwrap().trim(), "answer");
+    let prompt = fs::read_to_string(tmp.path().join("prompt2.txt")).unwrap();
+    assert!(prompt.contains("目印の依頼: rename-7d3") && prompt.contains("名前に使える文字を絞りますか？") && prompt.contains("一覧に古い名前も出しますか？"));
+    assert!(prompt.lines().filter(|l| l.contains("名前は 40 文字までにする")).all(|l| l.contains("代理")));
+
+    // 残った 2 つに本人として答えると、質問が残らない。
+    let ids: Vec<String> = qs.iter().map(|q| q["id"].as_str().unwrap().to_string()).collect();
+    let body = ids
+        .iter()
+        .map(|id| format!(r#"{{"id": "{id}", "answer": "yes", "text": "それで進めてください", "by": "owner"}}"#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let answers2 = write_script(tmp.path(), "answers2.json", &format!(r#"{{"answers": [{body}]}}"#));
+    let agent3 = write_script(tmp.path(), "agent3.sh", "#!/bin/sh\ncp \"$SAKKA_PROMPT_FILE\" \"$FAKE_DIR/prompt3.txt\"\necho 続きを書きました。\n");
+    let cmd3 = format!("sh {}", agent3.display());
+    let o = sakka(&root, &["answer", answers2.to_str().unwrap(), "--session", &s, "--json"], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd3), ("FAKE_DIR", dir)]);
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    assert_eq!(j["questions"].as_array().unwrap().len(), 0);
+    let prompt3 = fs::read_to_string(tmp.path().join("prompt3.txt")).unwrap();
+    assert!(prompt3.contains("それで進めてください"));
+    assert!(prompt3.lines().filter(|l| l.contains("それで進めてください")).all(|l| !l.contains("代理")));
+    let record = fs::read_to_string(PathBuf::from(j["session_dir"].as_str().unwrap()).join("session.json")).unwrap();
+    assert!(record.contains("名前は 40 文字までにする") && record.contains("それで進めてください"));
+    let sj = json(&sakka(&root, &["sessions", "--json"], &[]));
+    assert_eq!(sj["sessions"][0]["session"], s.as_str());
+    assert_eq!(sj["sessions"][0]["questions"].as_array().unwrap().len(), 0);
+    assert!(git_out(&root, &["ls-files", ".daihon"]).is_empty());
+}
+
+#[test]
+fn answer_refuses_bad_answers_without_starting_the_agent() {
+    let (tmp, root, s, q1, _) = answer_setup();
+    let dir = tmp.path().to_str().unwrap();
+    let agent = write_script(tmp.path(), "bad.sh", "#!/bin/sh\necho called >> \"$FAKE_DIR/calls-bad\"\n");
+    let cmd = format!("sh {}", agent.display());
+    let head = git_out(&root, &["rev-parse", "HEAD"]);
+    let before = stdout(&sakka(&root, &["sessions", "--json"], &[]));
+    let cases = [
+        (r#"{"answers": [{"id": "q-nope", "answer": "yes", "by": "owner"}]}"#.to_string(), s.clone(), Some("q-nope")),
+        (format!(r#"{{"answers": [{{"id": "{q1}", "answer": "maybe", "by": "owner"}}]}}"#), s.clone(), None),
+        (format!(r#"{{"answers": [{{"id": "{q1}", "answer": "other", "by": "owner"}}]}}"#), s.clone(), None),
+        (format!(r#"{{"answers": [{{"id": "{q1}", "answer": "yes", "by": "owner"}}]}}"#), "no-such-session".to_string(), None),
+    ];
+    for (i, (body, session, needle)) in cases.iter().enumerate() {
+        let f = write_script(tmp.path(), &format!("bad{i}.json"), body);
+        let o = sakka(&root, &["answer", f.to_str().unwrap(), "--session", session, "--json"], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("FAKE_DIR", dir)]);
+        assert_ne!(o.status.code(), Some(0), "{i}");
+        assert_eq!(json(&o)["ok"], false);
+        if let Some(n) = needle {
+            assert!(stdout(&o).contains(n) || stderr(&o).contains(n), "{i}: {}", stderr(&o));
+        }
+    }
+    assert!(!tmp.path().join("calls-bad").exists());
+    assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(stdout(&sakka(&root, &["sessions", "--json"], &[])), before);
+}
+
+#[test]
+fn answer_never_asks_the_agent_to_resume_a_conversation() {
+    let (tmp, root, s, q1, _) = answer_setup();
+    let bin = tmp.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = tmp.path().join("claude-args.txt");
+    fs::write(bin.join("claude"), format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\nexit 0\n", log.display())).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(bin.join("claude")).status().unwrap();
+    let answers = write_script(tmp.path(), "answers.json", &format!(r#"{{"answers": [{{"id": "{q1}", "answer": "no", "by": "owner"}}]}}"#));
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let _ = sakka(&root, &["answer", answers.to_str().unwrap(), "--session", &s, "--agent", "claude", "--json", "--no-commit"], &[("PATH", &path)]);
+    let args = fs::read_to_string(&log).expect("偽の claude が起動していない");
+    for bad in ["--resume", "--continue", "-c", "-r"] {
+        assert!(!args.lines().any(|l| l == bad), "{bad} がある: {args}");
+    }
+}
