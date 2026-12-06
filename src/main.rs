@@ -13,6 +13,7 @@ use sakka::summary::{self, Summary};
 use sakka::add;
 use sakka::autocommit::{self, Outcome, RepoState, Skip};
 use sakka::brief;
+use sakka::busy;
 use sakka::answer;
 use daihon_core::Project;
 
@@ -161,7 +162,14 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode> {
     let root = cli.root;
-    match cli.command.unwrap_or(Cmd::Write(AgentArg::default())) {
+    let command = cli.command.unwrap_or(Cmd::Write(AgentArg::default()));
+    // デーモンが修正ループを回しているあいだは、台本を書くコマンドを起動の前に断る（読むだけのコマンドは断らない）。
+    if let Some(json) = writes_script(&command)
+        && let Some(mark) = busy::running(&root)
+    {
+        return Ok(refuse_busy(json, &mark));
+    }
+    match command {
         Cmd::Write(a) => cmd_session(&root, &a, Request::default()),
         Cmd::Consult { spike, finding, agent } => {
             if spike.is_none() && finding.is_none() {
@@ -191,6 +199,25 @@ fn run(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// 台本を書くコマンドなら `Some(--json の有無)`、読むだけのコマンドなら `None`。
+fn writes_script(cmd: &Cmd) -> Option<bool> {
+    match cmd {
+        Cmd::Write(_) | Cmd::Consult { .. } | Cmd::Add { .. } => Some(false),
+        Cmd::Brief { json, .. } | Cmd::Answer { json, .. } => Some(*json),
+        Cmd::Prompt(_) | Cmd::Install { .. } | Cmd::Summary { .. } | Cmd::Validate | Cmd::Sessions { .. } | Cmd::BuildInfo { .. } => None,
+    }
+}
+
+/// 回しているあいだの断り（エージェントを起動せず、何も書き換えずに終了コード 75 で終わる）。
+fn refuse_busy(json: bool, mark: &busy::Running) -> ExitCode {
+    let message = mark.message();
+    if json {
+        print_json(&serde_json::json!({ "ok": false, "busy": mark.to_json(), "error": message }));
+    }
+    eprintln!("{message}");
+    ExitCode::from(busy::EXIT_BUSY)
 }
 
 fn exit_for(ws: &Workspace) -> ExitCode {

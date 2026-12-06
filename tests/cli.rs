@@ -1062,6 +1062,57 @@ fn brief_refuses_a_bad_brief_without_starting_the_agent() {
     assert!(!tmp.path().join("mark.txt").exists() && !tmp.path().join("prompt.txt").exists());
 }
 
+fn put_running_mark(root: &Path, pid: u32) {
+    std::fs::create_dir_all(root.join(".kantoku")).unwrap();
+    std::fs::write(
+        root.join(".kantoku/auto-fix-running.json"),
+        format!(r#"{{"pid":{pid},"scenario":"session-handoff","started_at":"2026-12-06T23:00:00+09:00","ends_by":"2026-12-06T23:59:00+09:00"}}"#),
+    )
+    .unwrap();
+}
+
+#[test]
+fn writing_commands_refuse_with_75_while_the_daemon_runs_a_fix_loop() {
+    let (tmp, root, file, cmd) = brief_setup("## やってほしいこと\n1 行足す\n");
+    let dir = tmp.path().to_str().unwrap();
+    let mut sleeper = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    put_running_mark(&root, sleeper.id());
+    let head = git_out(&root, &["rev-parse", "HEAD"]);
+    let env = [("SAKKA_AGENT_ONESHOT_CMD", cmd.as_str()), ("SAKKA_AGENT_CMD", cmd.as_str()), ("FAKE_DIR", dir)];
+
+    let o = sakka(&root, &["brief", file.to_str().unwrap(), "--json"], &env);
+    assert_eq!(o.status.code(), Some(75), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    assert_eq!(j["ok"], false);
+    assert_eq!(j["busy"]["scenario"], "session-handoff");
+    assert!(j["busy"]["ends_by"].as_str().unwrap().contains("23:59"));
+
+    for args in [vec!["write"], vec!["add", "何か足す", "--yes"], vec!["consult", "--spike", "x"]] {
+        let o = sakka(&root, &args, &env);
+        assert_eq!(o.status.code(), Some(75), "{args:?}: {}", stderr(&o));
+        assert!(stderr(&o).contains("session-handoff") && stderr(&o).contains("23:59"), "{}", stderr(&o));
+    }
+    let o = sakka(&root, &["answer", file.to_str().unwrap(), "--session", "none", "--json"], &env);
+    assert_eq!(o.status.code(), Some(75));
+    assert_eq!(json(&o)["busy"]["scenario"], "session-handoff");
+
+    for args in [vec!["summary"], vec!["sessions", "--json"], vec!["validate"], vec!["prompt"]] {
+        let o = sakka(&root, &args, &env);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", stderr(&o));
+    }
+
+    assert!(!tmp.path().join("mark.txt").exists() && !tmp.path().join("prompt.txt").exists());
+    assert!(!root.join(".daihon").exists(), "問答の記録を作らない");
+    assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+
+    let _ = sleeper.kill();
+    let _ = sleeper.wait();
+    // 古い印（pid のプロセスが終わっている）では断らない。
+    let o = sakka(&root, &["brief", file.to_str().unwrap(), "--json"], &env);
+    assert_ne!(o.status.code(), Some(75), "stderr: {}", stderr(&o));
+    assert!(json(&o).get("busy").is_none());
+}
+
 /// `sakka answer` の偽のエージェント: プロンプトを控え、起動の数を数え、一覧に 1 行足し、新しい質問を 1 つ出す。
 const FAKE_ANSWER: &str = r#"#!/bin/sh
 set -e
