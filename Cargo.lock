@@ -194,8 +194,8 @@ dependencies = [
 
 [[package]]
 name = "daihon-core"
-version = "0.1.1"
-source = "git+https://github.com/maromocooo/Daihon?rev=cdd0648b5af337128216fe4075b4b71da4ce39b7#cdd0648b5af337128216fe4075b4b71da4ce39b7"
+version = "0.2.0"
+source = "git+https://github.com/maromocooo/Daihon?rev=86956ef4ac33d8b22a4bce356bf88c5afe0152f5#86956ef4ac33d8b22a4bce356bf88c5afe0152f5"
 dependencies = [
  "anyhow",
  "chrono",
@@ -460,7 +460,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "sakka"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
