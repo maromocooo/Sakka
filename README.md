@@ -194,7 +194,7 @@ The command is split into arguments with the same rules as a shell, and then the
 | `{kickoff}` | The short first request |
 | `{root}` | The target repository |
 
-The started process also gets the environment variables `SAKKA_PROMPT_FILE` (the prompt file), `SAKKA_ROOT`, `SAKKA_MODE`, and the agent mark `DAIHON_AGENT` (value `sakka-agent`; if the parent environment already has a non-empty `DAIHON_AGENT`, that value is passed on unchanged). Its working directory is the target repository. Because of the mark, `daihon check` and `daihon approve` run by an agent that Sakka started are refused and leave no human record. Human checks and approvals are run by a person in their own terminal.
+The started process also gets the environment variables `SAKKA_PROMPT_FILE` (the prompt file), `SAKKA_ROOT`, `SAKKA_MODE`, and the agent mark `DAIHON_AGENT` (value `sakka-agent`; if the parent environment already has a non-empty `DAIHON_AGENT`, that value is passed on unchanged), and the inside-run mark `GEKIDAN_INSIDE_RUN` (value `sakka`; a non-empty value in the parent environment is passed on unchanged). Its working directory is the target repository. Because of the mark, `daihon check` and `daihon approve` run by an agent that Sakka started are refused and leave no human record. Human checks and approvals are run by a person in their own terminal. Because of `GEKIDAN_INSIDE_RUN`, `gekidan ask`, `gekidan new`, `gekidan answer` and `kantoku fix --enqueue`/`--dequeue` run by such an agent are refused too, so it cannot add work for itself.
 
 Default commands:
 
