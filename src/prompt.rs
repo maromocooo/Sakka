@@ -84,6 +84,13 @@ pub fn build_brief(ws: &Workspace, brief: &str) -> String {
     assemble(ws, &brief_section(ws, brief))
 }
 
+/// `sakka brief`・`sakka answer` の「このセッションでやること」に入れる、承認済みのペルソナの決まり（スキルの 4.2 と同じ向き）。
+pub const KEEP_APPROVED_PERSONAS: &str = "承認済みのペルソナ（「3. 今の台本」で承認済みと出るもの）は、頼みが新しい種類の使い手を求めるときのほかは書き換えない。\
+     同じ使い手が使う機能を足すだけなら、ペルソナの目的などに文を足さず、機能はシナリオの行に書く。\
+     どうしても変えたいときは、書き換えずに、前と後の文を見せて質問として出す（聞きたかったことの囲みで。おすすめつき）。\
+     変えてよいと答えが来たときだけ書き換える（代理の答えで変えてよいとなっても、承認はオーナーが自分の端末で打つ）。\
+     未承認・承認後に変更ありのペルソナは今までどおり直してよく、新しい種類の使い手が要るときは今までどおり新しいペルソナを足す。\n";
+
 /// エージェントが聞きたかったことを出す囲みの情報文字列。
 pub const QUESTIONS_FENCE: &str = "sakka-questions";
 
@@ -100,6 +107,7 @@ fn brief_section(ws: &Workspace, brief: &str) -> String {
          台本のメモに依頼や答えを写すときは、個人の情報（名前、連絡先、メールの中身など）を入れない。\n\
          形式チェックと今回の差分は、終わったあとに Sakka が出す。最後の答えは、したことの短い報告と、聞きたかったことの囲みだけでよい。\n",
     );
+    out.push_str(KEEP_APPROVED_PERSONAS);
     brief_body(&mut out, "依頼の本文", brief);
     questions_howto(&mut out, "");
     out
@@ -158,6 +166,7 @@ fn answer_section(ws: &Workspace, input: &AnswerInput) -> String {
          承認と人の確認は記録しない（`daihon check`・`daihon approve` は打たない）。台本のメモに依頼や答えを写すときは、個人の情報を入れない。\n\
          形式チェックと今回の差分は、終わったあとに Sakka が出す。最後の答えは、したことの短い報告と、新しく聞きたいことの囲みだけでよい。\n",
     );
+    out.push_str(KEEP_APPROVED_PERSONAS);
     brief_body(&mut out, "前の依頼の本文", input.brief);
     out.push_str("\n## 前に出した質問（全部）\n\n");
     if input.asked.is_empty() {

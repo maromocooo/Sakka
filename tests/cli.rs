@@ -1015,6 +1015,92 @@ fn brief_writes_once_and_returns_the_fixed_shape() {
     assert!(text.contains("名前に使える文字を絞りますか？") && text.contains("session-rename"), "{text}");
 }
 
+/// 偽のエージェント: 一覧に 1 行足し、`$FAKE_PERSONA`（空でなければ）の `## 目的` の次の行の末尾に 1 文を足す。
+const FAKE_PERSONA_EDIT: &str = r#"#!/bin/sh
+set -e
+cp "$SAKKA_PROMPT_FILE" "$FAKE_DIR/prompt.txt"
+perl -0pi -e 's/\n## 見送り/\n- `session-english` [P3] \@solo-dev: 出力を英語に切り替える\n\n## 見送り/' daihon/scenarios.md
+if [ -n "${FAKE_PERSONA:-}" ]; then
+  perl -0pi -e 's/(## 目的\n[^\n]*)/$1追記の一文。/' "daihon/personas/$FAKE_PERSONA.md"
+fi
+echo "書きました。"
+"#;
+
+fn persona_edit_run(persona: &str) -> (tempfile::TempDir, PathBuf, Output) {
+    let (tmp, root, file, _) = brief_setup("## やってほしいこと\n出力を英語に切り替えたい\n");
+    let agent = write_script(tmp.path(), "persona-agent.sh", FAKE_PERSONA_EDIT);
+    let cmd = format!("sh {}", agent.display());
+    let dir = tmp.path().to_str().unwrap().to_string();
+    let o = sakka(&root, &["brief", file.to_str().unwrap(), "--json"], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("FAKE_DIR", &dir), ("FAKE_PERSONA", persona)]);
+    (tmp, root, o)
+}
+
+#[test]
+fn changing_an_approved_persona_is_reported_apart_but_not_blocked() {
+    let (tmp, root, o) = persona_edit_run("solo-dev");
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    assert_eq!(j["ok"], true);
+    assert_eq!(j["approved_personas_changed"], serde_json::json!(["solo-dev"]));
+    assert!(j["changes"].as_array().unwrap().iter().any(|c| c.as_str().unwrap().starts_with("~ ペルソナ @solo-dev")), "{j}");
+    assert!(j["approvals"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("daihon approve persona solo-dev")));
+    assert_eq!(j["commit"]["made"], true);
+    let err = stderr(&o);
+    assert!(err.lines().any(|l| l.contains("承認済みのペルソナを変えた") && l.contains("solo-dev")), "{err}");
+    // 書き換えは止めも戻しもしない（commit に入っている）
+    assert!(git_out(&root, &["show", "HEAD:daihon/personas/solo-dev.md"]).contains("追記の一文。"));
+    // 問答の記録にも残る
+    let sdir = PathBuf::from(j["session_dir"].as_str().unwrap());
+    let rec: serde_json::Value = serde_json::from_str(&fs::read_to_string(sdir.join("session.json")).unwrap()).unwrap();
+    assert_eq!(rec["approved_personas_changed"], serde_json::json!(["solo-dev"]));
+    // sakka summary でも、比べる相手の時点で承認済みだったものは分けて出る
+    let sum = stdout(&sakka(&root, &["summary", "--since", "HEAD~1"], &[]));
+    assert!(sum.lines().any(|l| l.contains("承認済みのペルソナを変えた") && l.contains("solo-dev")), "{sum}");
+    assert!(sum.contains("daihon approve persona solo-dev"), "{sum}");
+    // 始めの文に決まりがある（2 章）と、3 章に承認の状態が出る
+    let prompt = fs::read_to_string(tmp.path().join("prompt.txt")).unwrap();
+    let s2 = &prompt[prompt.find("\n# 2.").unwrap()..prompt.find("\n# 3.").unwrap()];
+    assert!(s2.lines().any(|l| l.contains("承認済みのペルソナ") && l.contains("新しい種類の使い手") && l.contains("質問")), "{s2}");
+    let s3 = &prompt[prompt.find("\n# 3.").unwrap()..prompt.find("\n# 4.").unwrap()];
+    assert!(s3.lines().any(|l| l.contains("@solo-dev") && l.contains("承認済み") && !l.contains("承認後に変更あり")), "{s3}");
+    assert!(s3.lines().any(|l| l.contains("@two-machine-dev") && l.contains("承認後に変更あり")), "{s3}");
+}
+
+#[test]
+fn changing_a_not_yet_approved_persona_or_none_has_no_mark() {
+    let (_tmp, _root, o) = persona_edit_run("two-machine-dev");
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    assert_eq!(j["approved_personas_changed"], serde_json::json!([]));
+    assert!(j["approvals"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("daihon approve persona two-machine-dev")));
+    assert!(!stderr(&o).contains("承認済みのペルソナを変えた"));
+
+    let (_tmp, root, o) = persona_edit_run("");
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    assert_eq!(j["approved_personas_changed"], serde_json::json!([]));
+    assert_eq!(j["approvals"], serde_json::json!([]));
+    assert!(!j["changes"].as_array().unwrap().iter().any(|c| c.as_str().unwrap().contains("ペルソナ")), "{j}");
+    let err = stderr(&o);
+    assert!(!err.contains("承認済みのペルソナを変えた") && !err.contains("daihon approve persona"), "{err}");
+    assert!(git_out(&root, &["status", "--porcelain", "daihon/state"]).is_empty());
+}
+
+#[test]
+fn skill_in_the_prompt_keeps_approved_personas() {
+    let (_tmp, root) = example_copy();
+    let p = stdout(&sakka(&root, &["prompt"], &[]));
+    for words in [
+        &["承認済みのペルソナ", "新しい種類の使い手", "書き換えない"][..],
+        &["承認済みのペルソナ", "目的", "シナリオの行"],
+        &["承認済みのペルソナ", "質問", "変えてよい"],
+        &["まだ承認されていないペルソナ", "直してよい"],
+        &["代理", "承認", "自分の端末", "ペルソナ"],
+    ] {
+        assert!(p.lines().any(|l| words.iter().all(|w| l.contains(w))), "{words:?}");
+    }
+}
+
 #[test]
 fn brief_keeps_the_callers_mark_and_does_not_use_the_dialogue_command() {
     let (tmp, root, file, cmd) = brief_setup("## 今回やってほしいこと\n1 行足す\n");

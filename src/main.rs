@@ -426,6 +426,8 @@ struct Round {
     counts: brief::ValidateCounts,
     changes: Vec<String>,
     approvals: Vec<String>,
+    /// 起動の前に承認済みだったのに、中身が変わったペルソナ（知らせるだけ）。
+    approved_personas_changed: Vec<String>,
     commit: brief::CommitInfo,
     commit_failed: bool,
     agent_ok: bool,
@@ -457,12 +459,14 @@ fn run_round(ws: &Workspace, template: &[String], prompt_text: &str, args: &Agen
         .unwrap_or_default();
     let mut changes: Vec<String> = Vec::new();
     let mut approvals: Vec<String> = Vec::new();
+    let mut approved_personas_changed: Vec<String> = Vec::new();
     if let Some(project) = after.v2() {
         let old = Project::load_v2_or_empty(&start.snapshot, &project.script.dir);
         let diff = Summary::new(&old, project);
         say.text(&diff.render("起動の前と比べて"));
         changes = daihon_core::render_diff(&diff.entries).lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect();
         approvals = diff.personas.iter().map(|p| format!("daihon approve persona {p}")).collect();
+        approved_personas_changed = diff.approved_changed.clone();
         let changed = summary::state_changes(&start.snapshot, &summary::snapshot(&after.root, &project.script.dir), &project.script.dir);
         let (human, other) = summary::split_human_records(&after.root, &human_mark, changed);
         if !other.is_empty() {
@@ -523,6 +527,7 @@ fn run_round(ws: &Workspace, template: &[String], prompt_text: &str, args: &Agen
         counts,
         changes,
         approvals,
+        approved_personas_changed,
         commit,
         commit_failed,
         agent_ok,
@@ -572,6 +577,7 @@ fn finish_round(
             "changes": round.changes,
             "questions": questions,
             "approvals": round.approvals,
+            "approved_personas_changed": round.approved_personas_changed,
             "commit": { "made": round.commit.made, "id": round.commit.id },
             "session": session,
             "session_dir": session_dir.display().to_string(),
@@ -613,6 +619,7 @@ fn cmd_brief(root: &Path, file: &Path, json: bool, args: &AgentArg) -> Result<Ex
         questions: questions.clone(),
         changes: round.changes.clone(),
         approvals: round.approvals.clone(),
+        approved_personas_changed: round.approved_personas_changed.clone(),
         commit: round.commit.clone(),
         asked: questions.clone(),
         answers: Vec::new(),
@@ -674,6 +681,7 @@ fn cmd_answer(root: &Path, file: &Path, session: &str, json: bool, args: &AgentA
         questions: questions.clone(),
         changes: round.changes.clone(),
         approvals: round.approvals.clone(),
+        approved_personas_changed: round.approved_personas_changed.clone(),
         commit: round.commit.clone(),
         asked: all_asked,
         answers: all_answers,

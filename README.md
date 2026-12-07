@@ -128,6 +128,7 @@ The shape of the `--json` output:
     { "id": "q1", "question": "Limit the characters a name may use?", "recommend": "No", "reason": "Free names are less work for now", "choices": ["Yes", "No"] }
   ],
   "approvals": [],
+  "approved_personas_changed": [],
   "commit": { "made": true, "id": "<40-digit commit hash>" },
   "session": "20261206-072841-1a2b",
   "session_dir": "<repo>/.daihon/sakka/sessions/20261206-072841-1a2b",
@@ -136,7 +137,7 @@ The shape of the `--json` output:
 }
 ```
 
-- `ok` is whether validation has 0 errors. `changes` lists the scenarios and personas added or changed in this run, one line each (the same lines as `sakka summary`). `approvals` has, for each persona that needs approval, the `daihon approve persona <id>` a person types in their own terminal. `notes` holds warnings such as a `sakka-questions` fence that could not be read.
+- `ok` is whether validation has 0 errors. `changes` lists the scenarios and personas added or changed in this run, one line each (the same lines as `sakka summary`). `approvals` has, for each persona that needs approval, the `daihon approve persona <id>` a person types in their own terminal. `approved_personas_changed` has the ids of personas that were approved before the run and whose contents changed in it (an empty array when there are none). Such a change is also shown on its own line, apart from the usual persona lines; the change is not blocked or undone, and `approvals` still lists the persona. `notes` holds warnings such as a `sakka-questions` fence that could not be read.
 - When validation errors remain, `ok` is `false`, nothing is committed, and the exit code is 1. With 0 errors, the script changes are committed even when questions remain (`--no-commit` stops that), and the exit code is 0. When the agent does not end normally, nothing is committed and the exit code is 1.
 - The session record (the brief `brief.md`, the agent's answer `agent-output.md`, and `session.json` with the questions, the changed lines and the commit) is kept under `sakka/sessions/<session id>/` in the runtime directory (`state_dir` in `.daihon.toml`, `.daihon/` by default). The runtime directory gets a `.gitignore` containing `*`, so it never goes into Git.
 - It works whether or not the caller's environment has the mark `DAIHON_AGENT`. The started agent gets the mark as with the other commands (the parent's value if any, otherwise `sakka-agent`).

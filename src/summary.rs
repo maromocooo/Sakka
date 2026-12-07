@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use daihon_core::{DiffEntry, DiffKind, MemSource, Project, diff, render_diff};
+use daihon_core::{ApprovalStatus, DiffEntry, DiffKind, MemSource, Project, approval_status, diff, render_diff};
 
 use crate::context::{Kind, Workspace};
 
@@ -48,7 +48,13 @@ pub struct Summary {
     pub entries: Vec<DiffEntry>,
     /// 足した・変えたペルソナ（承認が要る）。
     pub personas: Vec<String>,
+    /// 比べる相手の時点で承認済みだったのに、中身が変わったペルソナ（`personas` の一部）。
+    /// 知らせるだけで、書き換えを止めたり戻したりはしない。
+    pub approved_changed: Vec<String>,
 }
+
+/// 承認済みのペルソナが変わったことを知らせる行の印。
+pub const APPROVED_CHANGED_MARK: &str = "承認済みのペルソナを変えた";
 
 impl Summary {
     pub fn new(old: &Project, new: &Project) -> Self {
@@ -58,7 +64,14 @@ impl Summary {
             .filter(|e| matches!(e.kind, DiffKind::PersonaAdded | DiffKind::PersonaChanged))
             .map(|e| e.id.clone())
             .collect();
-        Self { entries, personas }
+        // 承認済みかは、比べる相手の時点の台本（承認の記録を含む）で決める（daihon-core の approval_status）。
+        let approved_changed = entries
+            .iter()
+            .filter(|e| e.kind == DiffKind::PersonaChanged)
+            .filter(|e| approval_status(&old.script, &e.id) == ApprovalStatus::Approved)
+            .map(|e| e.id.clone())
+            .collect();
+        Self { entries, personas, approved_changed }
     }
 
     /// 表示用の文（`label` は比べた相手。例: 「HEAD と比べて」）。
@@ -72,7 +85,14 @@ impl Summary {
         out.push_str(&render_diff(&self.entries));
         out.push_str("読んでほしいのは、ペルソナの定義と、上のシナリオの 1 行までです。\n");
         for p in &self.personas {
-            let _ = writeln!(out, "ペルソナ {p} を足した・変えたので、読んで問題なければ `daihon approve persona {p}` で承認してください。");
+            if self.approved_changed.contains(p) {
+                let _ = writeln!(
+                    out,
+                    "{APPROVED_CHANGED_MARK}: {p}（承認済みだったペルソナの中身が変わり、承認が外れました。意図した変更か確かめ、読んで問題なければ `daihon approve persona {p}` で承認し直してください）"
+                );
+            } else {
+                let _ = writeln!(out, "ペルソナ {p} を足した・変えたので、読んで問題なければ `daihon approve persona {p}` で承認してください。");
+            }
         }
         out
     }
@@ -145,4 +165,27 @@ pub fn split_human_records(root: &Path, mark: &HumanLogMark, changed: Vec<String
         if human.contains(&abs) { h.push(rel) } else { o.push(rel) }
         (h, o)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary_with(approved_changed: &[&str], personas: &[&str]) -> Summary {
+        Summary {
+            entries: vec![DiffEntry { kind: DiffKind::PersonaChanged, id: "x".into(), fields: vec![], checks: vec![], row: None, reason: None }],
+            personas: personas.iter().map(|s| s.to_string()).collect(),
+            approved_changed: approved_changed.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn approved_changed_gets_its_own_line_with_the_approve_command() {
+        let out = summary_with(&["solo-dev"], &["solo-dev", "two-machine-dev"]).render("HEAD と比べて");
+        let line = out.lines().find(|l| l.contains(APPROVED_CHANGED_MARK)).unwrap();
+        assert!(line.contains("solo-dev") && line.contains("daihon approve persona solo-dev"), "{line}");
+        assert!(!out.lines().any(|l| l.contains(APPROVED_CHANGED_MARK) && l.contains("two-machine-dev")), "{out}");
+        assert!(out.contains("ペルソナ two-machine-dev を足した・変えた"), "{out}");
+        assert!(!summary_with(&[], &["two-machine-dev"]).render("x").contains(APPROVED_CHANGED_MARK));
+    }
 }
