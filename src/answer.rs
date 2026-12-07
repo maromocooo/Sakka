@@ -6,6 +6,8 @@
 //! - 続けるときは、エージェントの CLI の会話を続ける機能（`--resume`・`--continue` など）に頼らない。
 //!   問答の記録（依頼、前の質問、答え）と今の台本を材料に、新しく 1 回だけ起動する。
 //! - 答えの形と id は、起動の前に全部確かめる。合わなければ起動せず、何も書き換えない。
+//! - 目印 `DAIHON_AGENT`（空でない値）があるときは、`by` が `owner` の答えを 1 つでも含むファイルを断る
+//!   （目印のある呼び手は本人の答えを渡せない）。`proxy` の答えには目印の値を添えて、問答の記録とプロンプトに残す。
 
 use std::collections::HashSet;
 use std::fs;
@@ -98,6 +100,9 @@ pub struct AnswerRecord {
     pub text: String,
     /// `owner`・`proxy`。
     pub by: String,
+    /// 代理の答えを渡した呼び手の目印 `DAIHON_AGENT` の値（目印が無ければ無し）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// 受けた時刻（UTC、RFC 3339）。
     #[serde(default)]
     pub at: String,
@@ -216,8 +221,42 @@ pub fn parse_answers(text: &str, record: &SessionRecord) -> Result<Vec<Answer>> 
     Ok(out)
 }
 
-/// 答えを、問答の記録に残す形にする。
-pub fn to_records(answers: &[Answer], record: &SessionRecord, at: &str, round: u32) -> Vec<AnswerRecord> {
+/// 呼び手の目印 `DAIHON_AGENT` の値（空白だけ・空なら無し）。
+pub fn caller_mark(env: Option<&str>) -> Option<String> {
+    env.map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
+}
+
+/// 目印のある呼び手が本人（`owner`）の答えを渡そうとしていれば、断る理由。
+pub fn owner_refusal(answers: &[Answer], mark: Option<&str>) -> Option<String> {
+    let m = mark?;
+    let owners: Vec<&str> = answers.iter().filter(|a| a.by == By::Owner).map(|a| a.id.as_str()).collect();
+    if owners.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "目印 {}={m} の付いた呼び手（エージェント）は、本人の答え（by が owner）を渡せません: {}。\
+         代わりに答えるときは by を proxy にしてください（目印の値つきの代理の答えとして残ります）。\
+         本人の答えは、オーナーが目印の無い端末で渡します（エージェントは起動せず、何も書き換えていません）",
+        crate::agent::ENV_DAIHON_AGENT,
+        owners.join(", ")
+    ))
+}
+
+/// `--json` の `answered_by`（`by` は答えがそろっていればその値、混ざっていれば `mixed`。`agent` は代理の答えに添えた目印の値）。
+pub fn answered_by(records: &[AnswerRecord]) -> serde_json::Value {
+    let mut bys: Vec<&str> = records.iter().map(|r| r.by.as_str()).collect();
+    bys.dedup();
+    let by = match bys.as_slice() {
+        [one] => (*one).to_string(),
+        [] => String::new(),
+        _ => "mixed".to_string(),
+    };
+    let agent = records.iter().find_map(|r| r.agent.clone());
+    serde_json::json!({ "by": by, "agent": agent })
+}
+
+/// 答えを、問答の記録に残す形にする（`mark` は呼び手の目印。代理の答えにだけ添える）。
+pub fn to_records(answers: &[Answer], record: &SessionRecord, at: &str, round: u32, mark: Option<&str>) -> Vec<AnswerRecord> {
     let asked = record.all_asked();
     answers
         .iter()
@@ -227,6 +266,7 @@ pub fn to_records(answers: &[Answer], record: &SessionRecord, at: &str, round: u
             answer: a.kind.as_str().to_string(),
             text: a.text.clone(),
             by: a.by.as_str().to_string(),
+            agent: if a.by == By::Proxy { mark.map(str::to_string) } else { None },
             at: at.to_string(),
             round,
         })
@@ -246,9 +286,10 @@ fn one_line(s: &str) -> String {
 /// 答えの 1 行（プロンプト用）。代理の答えには `代理` の印を付け、本人の答えには付けない。
 pub fn render_answer_line(r: &AnswerRecord) -> String {
     let kind = r.kind().map(Kind::label).unwrap_or("別の形");
-    let who = match r.by() {
-        Some(By::Proxy) => "【代理の答え】",
-        _ => "【本人の答え】",
+    let who = match (r.by(), r.agent.as_deref()) {
+        (Some(By::Proxy), Some(m)) => format!("【代理の答え（目印 {m}）】"),
+        (Some(By::Proxy), None) => "【代理の答え】".to_string(),
+        _ => "【本人の答え】".to_string(),
     };
     let mut line = format!("- [{}] {} → {who} {kind}", r.id, one_line(&r.question));
     if !r.text.is_empty() {
@@ -299,6 +340,7 @@ mod tests {
                 answer: "yes".into(),
                 text: String::new(),
                 by: "owner".into(),
+                agent: None,
                 at: String::new(),
                 round: 2,
             }],
@@ -343,5 +385,26 @@ mod tests {
         assert!(!owner.contains("代理") && owner.contains("それで進めて ください"), "{owner}");
         r.by = "proxy".into();
         assert!(render_answer_line(&r).contains("代理"));
+        r.agent = Some("secretary-x".into());
+        let line = render_answer_line(&r);
+        assert!(line.contains("代理") && line.contains("secretary-x"), "{line}");
+    }
+
+    #[test]
+    fn a_marked_caller_cannot_pass_owner_answers() {
+        let a = parse_answers(r#"{"answers": [{"id": "q2", "answer": "yes", "by": "owner"}]}"#, &record()).unwrap();
+        assert!(owner_refusal(&a, None).is_none());
+        let why = owner_refusal(&a, Some("secretary-x")).unwrap();
+        assert!(why.contains("DAIHON_AGENT") && why.contains("secretary-x") && why.contains("q2"), "{why}");
+        let p = parse_answers(r#"{"answers": [{"id": "q2", "answer": "yes", "by": "proxy"}]}"#, &record()).unwrap();
+        assert!(owner_refusal(&p, Some("secretary-x")).is_none());
+        let recs = to_records(&p, &record(), "t", 3, Some("secretary-x"));
+        assert_eq!(recs[0].agent.as_deref(), Some("secretary-x"));
+        assert_eq!(answered_by(&recs), serde_json::json!({"by": "proxy", "agent": "secretary-x"}));
+        let recs = to_records(&a, &record(), "t", 3, Some("secretary-x"));
+        assert_eq!(recs[0].agent, None);
+        assert_eq!(answered_by(&to_records(&a, &record(), "t", 3, None)), serde_json::json!({"by": "owner", "agent": null}));
+        assert_eq!(caller_mark(Some("  ")), None);
+        assert_eq!(caller_mark(Some("x")).as_deref(), Some("x"));
     }
 }

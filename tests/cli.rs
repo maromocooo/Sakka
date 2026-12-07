@@ -1182,7 +1182,12 @@ fn answer_writes_the_rest_and_keeps_only_open_questions() {
     let answers2 = write_script(tmp.path(), "answers2.json", &format!(r#"{{"answers": [{body}]}}"#));
     let agent3 = write_script(tmp.path(), "agent3.sh", "#!/bin/sh\ncp \"$SAKKA_PROMPT_FILE\" \"$FAKE_DIR/prompt3.txt\"\necho 続きを書きました。\n");
     let cmd3 = format!("sh {}", agent3.display());
-    let o = sakka(&root, &["answer", answers2.to_str().unwrap(), "--session", &s, "--json"], &[("SAKKA_AGENT_ONESHOT_CMD", &cmd3), ("FAKE_DIR", dir)]);
+    // 本人の答えは、目印の無い呼び手から渡す（テストを走らせた環境の目印は空にする）。
+    let o = sakka(
+        &root,
+        &["answer", answers2.to_str().unwrap(), "--session", &s, "--json"],
+        &[("SAKKA_AGENT_ONESHOT_CMD", &cmd3), ("FAKE_DIR", dir), ("DAIHON_AGENT", "")],
+    );
     assert!(o.status.success(), "stderr: {}", stderr(&o));
     let j = json(&o);
     assert_eq!(j["questions"].as_array().unwrap().len(), 0);
@@ -1225,6 +1230,65 @@ fn answer_refuses_bad_answers_without_starting_the_agent() {
     assert_eq!(stdout(&sakka(&root, &["sessions", "--json"], &[])), before);
 }
 
+/// 目印のある呼び手（Gekidan の Issue #64）: 本人の答えは断り、代理の答えは目印の値つきで残す。
+#[test]
+fn a_marked_caller_passes_only_proxy_answers_with_its_mark() {
+    let (tmp, root, s, q1, _) = answer_setup();
+    let dir = tmp.path().to_str().unwrap();
+    let bad = write_script(tmp.path(), "bad.sh", "#!/bin/sh\necho called >> \"$FAKE_DIR/calls-bad\"\n");
+    let bad_cmd = format!("sh {}", bad.display());
+    let head = git_out(&root, &["rev-parse", "HEAD"]);
+    let before = stdout(&sakka(&root, &["sessions", "--json"], &[]));
+    let owner = write_script(tmp.path(), "a-owner.json", &format!(r#"{{"answers": [{{"id": "{q1}", "answer": "yes", "by": "owner"}}]}}"#));
+    let o = sakka(
+        &root,
+        &["answer", owner.to_str().unwrap(), "--session", &s, "--json"],
+        &[("SAKKA_AGENT_ONESHOT_CMD", &bad_cmd), ("FAKE_DIR", dir), ("DAIHON_AGENT", "secretary-x")],
+    );
+    assert_ne!(o.status.code(), Some(0));
+    assert!(stdout(&o).contains("DAIHON_AGENT") || stderr(&o).contains("DAIHON_AGENT"), "{}", stderr(&o));
+    assert!(!tmp.path().join("calls-bad").exists());
+    assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(stdout(&sakka(&root, &["sessions", "--json"], &[])), before);
+
+    let agent = write_script(tmp.path(), "agent2.sh", FAKE_ANSWER);
+    let cmd = format!("sh {}", agent.display());
+    let proxy = write_script(
+        tmp.path(),
+        "a-proxy.json",
+        &format!(r#"{{"answers": [{{"id": "{q1}", "answer": "other", "text": "名前は 40 文字までにする", "by": "proxy"}}]}}"#),
+    );
+    let o = sakka(
+        &root,
+        &["answer", proxy.to_str().unwrap(), "--session", &s, "--json"],
+        &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("FAKE_DIR", dir), ("DAIHON_AGENT", "secretary-x")],
+    );
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    let j = json(&o);
+    assert_eq!(j["answered_by"], serde_json::json!({"by": "proxy", "agent": "secretary-x"}));
+    let prompt = fs::read_to_string(tmp.path().join("prompt2.txt")).unwrap();
+    let lines: Vec<&str> = prompt.lines().filter(|l| l.contains("名前は 40 文字までにする")).collect();
+    assert!(!lines.is_empty() && lines.iter().all(|l| l.contains("代理") && l.contains("secretary-x")), "{lines:?}");
+    let record = fs::read_to_string(PathBuf::from(j["session_dir"].as_str().unwrap()).join("session.json")).unwrap();
+    assert!(record.contains("secretary-x"), "{record}");
+}
+
+#[test]
+fn an_unmarked_caller_gets_answered_by_without_an_agent() {
+    let (tmp, root, s, q1, _) = answer_setup();
+    let dir = tmp.path().to_str().unwrap();
+    let agent = write_script(tmp.path(), "agent2.sh", FAKE_ANSWER);
+    let cmd = format!("sh {}", agent.display());
+    let owner = write_script(tmp.path(), "a-owner.json", &format!(r#"{{"answers": [{{"id": "{q1}", "answer": "yes", "by": "owner"}}]}}"#));
+    let o = sakka(
+        &root,
+        &["answer", owner.to_str().unwrap(), "--session", &s, "--json"],
+        &[("SAKKA_AGENT_ONESHOT_CMD", &cmd), ("FAKE_DIR", dir), ("DAIHON_AGENT", "")],
+    );
+    assert!(o.status.success(), "stderr: {}", stderr(&o));
+    assert_eq!(json(&o)["answered_by"], serde_json::json!({"by": "owner", "agent": null}));
+}
+
 #[test]
 fn answer_never_asks_the_agent_to_resume_a_conversation() {
     let (tmp, root, s, q1, _) = answer_setup();
@@ -1235,7 +1299,7 @@ fn answer_never_asks_the_agent_to_resume_a_conversation() {
     std::process::Command::new("chmod").arg("+x").arg(bin.join("claude")).status().unwrap();
     let answers = write_script(tmp.path(), "answers.json", &format!(r#"{{"answers": [{{"id": "{q1}", "answer": "no", "by": "owner"}}]}}"#));
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    let _ = sakka(&root, &["answer", answers.to_str().unwrap(), "--session", &s, "--agent", "claude", "--json", "--no-commit"], &[("PATH", &path)]);
+    let _ = sakka(&root, &["answer", answers.to_str().unwrap(), "--session", &s, "--agent", "claude", "--json", "--no-commit"], &[("PATH", &path), ("DAIHON_AGENT", "")]);
     let args = fs::read_to_string(&log).expect("偽の claude が起動していない");
     for bad in ["--resume", "--continue", "-c", "-r"] {
         assert!(!args.lines().any(|l| l == bad), "{bad} がある: {args}");

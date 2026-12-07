@@ -543,7 +543,18 @@ fn refuse(json: bool, e: &anyhow::Error) -> ExitCode {
 }
 
 /// 締めの最後の、残っている質問と記録の場所の表示と、`--json` の出力（`brief`・`answer` で同じ形）。
-fn finish_round(say: &Say, json: bool, round: &Round, questions: &[brief::Question], session: &str, session_dir: &Path, heading: &str) -> ExitCode {
+/// `answered_by` は `answer` のときだけ（答えた側と、代理の答えに添えた目印の値）。
+#[allow(clippy::too_many_arguments)]
+fn finish_round(
+    say: &Say,
+    json: bool,
+    round: &Round,
+    questions: &[brief::Question],
+    session: &str,
+    session_dir: &Path,
+    heading: &str,
+    answered_by: Option<serde_json::Value>,
+) -> ExitCode {
     if questions.is_empty() {
         say.line(&format!("{heading}: なし"));
     } else {
@@ -555,7 +566,7 @@ fn finish_round(say: &Say, json: bool, round: &Round, questions: &[brief::Questi
     say.line(&format!("問答の記録: {}", session_dir.display()));
     let ok = round.counts.errors == 0;
     if json {
-        print_json(&serde_json::json!({
+        let mut out = serde_json::json!({
             "ok": ok,
             "validate": { "errors": round.counts.errors, "warnings": round.counts.warnings },
             "changes": round.changes,
@@ -566,7 +577,11 @@ fn finish_round(say: &Say, json: bool, round: &Round, questions: &[brief::Questi
             "session_dir": session_dir.display().to_string(),
             "agent": { "exit_code": round.exit_code, "success": round.agent_ok },
             "notes": round.notes,
-        }));
+        });
+        if let (Some(by), Some(o)) = (answered_by, out.as_object_mut()) {
+            o.insert("answered_by".into(), by);
+        }
+        print_json(&out);
     }
     if ok && round.agent_ok && !round.commit_failed { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
@@ -605,16 +620,21 @@ fn cmd_brief(root: &Path, file: &Path, json: bool, args: &AgentArg) -> Result<Ex
         updated: Some(at),
     };
     brief::save_session(&session_dir, &record, &round.stdout)?;
-    Ok(finish_round(&say, json, &round, &questions, &session, &session_dir, "聞きたかったこと"))
+    Ok(finish_round(&say, json, &round, &questions, &session, &session_dir, "聞きたかったこと", None))
 }
 
 fn cmd_answer(root: &Path, file: &Path, session: &str, json: bool, args: &AgentArg) -> Result<ExitCode> {
     let say = Say { to_stderr: json };
+    // 呼び手の目印。あれば、本人の答え（by が owner）は渡せず、代理の答えに目印の値を添える。
+    let mark = answer::caller_mark(std::env::var(agent::ENV_DAIHON_AGENT).ok().as_deref());
     // 答えのファイルと問答を、起動の前に全部確かめる（合わなければ起動せず、何も書き換えない）。
     let prepared = (|| -> Result<_> {
         let ws = Workspace::open(root)?;
         let (record, dir) = brief::load_session(&ws, session)?;
         let answers = answer::read_answers(file, &record)?;
+        if let Some(why) = answer::owner_refusal(&answers, mark.as_deref()) {
+            bail!("{why}");
+        }
         let brief_text = std::fs::read_to_string(dir.join(brief::BRIEF_FILE))
             .map_err(|e| anyhow::anyhow!("問答 {session} の依頼の本文を読めません: {}（{e}）", dir.join(brief::BRIEF_FILE).display()))?;
         let kind = AgentKind::resolve(args.agent)?;
@@ -629,7 +649,8 @@ fn cmd_answer(root: &Path, file: &Path, session: &str, json: bool, args: &AgentA
     let now = brief::now_rfc3339();
     let this_round = record.round.max(1) + 1;
     let asked = record.all_asked();
-    let new_answers = answer::to_records(&answers, &record, &now, this_round);
+    let new_answers = answer::to_records(&answers, &record, &now, this_round, mark.as_deref());
+    let answered_by = answer::answered_by(&new_answers);
     let unanswered = answer::unanswered(&record, &answers);
     let prompt_text = prompt::build_answer(
         &ws,
@@ -660,7 +681,7 @@ fn cmd_answer(root: &Path, file: &Path, session: &str, json: bool, args: &AgentA
         updated: Some(now),
     };
     brief::save_session(&session_dir, &updated, &round.stdout)?;
-    Ok(finish_round(&say, json, &round, &questions, session, &session_dir, "残っている質問"))
+    Ok(finish_round(&say, json, &round, &questions, session, &session_dir, "残っている質問", Some(answered_by)))
 }
 
 fn cmd_sessions(root: &Path, json: bool) -> Result<ExitCode> {
