@@ -332,6 +332,7 @@ mod tests {
             questions: vec![q("q2", "B？"), q("q3", "C？")],
             changes: vec![],
             approvals: vec![],
+            approved_personas_changed: vec![],
             commit: CommitInfo::default(),
             asked: vec![q("q1", "A？"), q("q2", "B？"), q("q3", "C？")],
             answers: vec![AnswerRecord {

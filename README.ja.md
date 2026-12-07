@@ -128,6 +128,7 @@ sakka write --root path/to/product                              # Claude Code �
     { "id": "q1", "question": "名前に使える文字を絞りますか？", "recommend": "絞らない", "reason": "まずは自由に付けられるほうが手間が少ない", "choices": ["絞る", "絞らない"] }
   ],
   "approvals": [],
+  "approved_personas_changed": [],
   "commit": { "made": true, "id": "<40 桁の commit の番号>" },
   "session": "20261206-072841-1a2b",
   "session_dir": "<リポジトリ>/.daihon/sakka/sessions/20261206-072841-1a2b",
@@ -136,7 +137,7 @@ sakka write --root path/to/product                              # Claude Code �
 }
 ```
 
-- `ok` は形式チェックのエラーが 0 か。`changes` は今回足した・変えたシナリオとペルソナの 1 行ずつ（`sakka summary` と同じ形の行）。`approvals` は、承認が要るペルソナごとに、人が自分の端末で打つ `daihon approve persona <id>`。`notes` は、読めなかった `sakka-questions` の囲みなどの注意。
+- `ok` は形式チェックのエラーが 0 か。`changes` は今回足した・変えたシナリオとペルソナの 1 行ずつ（`sakka summary` と同じ形の行）。`approvals` は、承認が要るペルソナごとに、人が自分の端末で打つ `daihon approve persona <id>`。`approved_personas_changed` は、起動の前に承認済みだったのに、今回中身が変わったペルソナの id の配列（無ければ空の配列）。締めでも、ふつうの「ペルソナを変えた」とは分けて、`承認済みのペルソナを変えた` の行に出ます。書き換えは止めも戻しもせず、`approvals` にも今までどおり出ます。`notes` は、読めなかった `sakka-questions` の囲みなどの注意。
 - 形式チェックのエラーが残ったら、`ok` が `false` で、commit せず、終了コードは 1 です。エラーが 0 なら、質問が残っていても台本の変更を commit し（`--no-commit` で止められる）、終了コードは 0 です。エージェントが正常に終わらなかったときも commit せず、終了コードは 1 です。
 - 問答の記録（依頼の本文 `brief.md`、エージェントの答え `agent-output.md`、出した質問・今回の差分の行・commit の `session.json`）は、実行時ディレクトリ（`.daihon.toml` の `state_dir`、既定 `.daihon/`）の下の `sakka/sessions/<問答の id>/` に置きます。実行時ディレクトリには中身が `*` の `.gitignore` を置くので、git には入りません。
 - 呼ぶ側の環境に目印 `DAIHON_AGENT` があってもなくても動きます。起動したエージェントには、ほかのコマンドと同じく目印が付きます（親にあればその値、無ければ `sakka-agent`）。

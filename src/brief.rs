@@ -180,6 +180,9 @@ pub struct SessionRecord {
     pub changes: Vec<String>,
     #[serde(default)]
     pub approvals: Vec<String>,
+    /// その回の起動の前に承認済みだったのに、中身が変わったペルソナ。
+    #[serde(default)]
+    pub approved_personas_changed: Vec<String>,
     #[serde(default)]
     pub commit: CommitInfo,
     /// これまでに出した質問の全部（答えたものも含む。`sakka answer` が id を重ねないために使う）。
