@@ -11,6 +11,8 @@
 //! 起動したプロセスには、環境変数 `SAKKA_PROMPT_FILE`・`SAKKA_ROOT`・`SAKKA_MODE` も渡す。
 //! エージェントの目印 `DAIHON_AGENT` も付ける（親の環境に空でない値があればそのまま、無ければ `sakka-agent`）。
 //! 目印のある所から打った人の記録（`daihon check`・`daihon approve`）は Daihon が断る。
+//! 中から呼ばれた印 `GEKIDAN_INSIDE_RUN` も付ける（親の環境に空でない値があればそのまま、無ければ `sakka`）。
+//! この印のある所からは、入口（`gekidan ask` など）と `kantoku fix --enqueue`・`--dequeue` が断る。
 
 use std::fs;
 use std::io::ErrorKind;
@@ -30,6 +32,19 @@ pub const ENV_AGENT: &str = "SAKKA_AGENT";
 pub const ENV_DAIHON_AGENT: &str = "DAIHON_AGENT";
 /// 親の環境に目印が無いときに付ける値。【仮決め】
 pub const DAIHON_AGENT_VALUE: &str = "sakka-agent";
+
+/// 修正ループや Sakka の実行の中から呼ばれたことを示す印。入口と修正ループの順番待ちの口は、これがあると断る。
+pub const ENV_INSIDE_RUN: &str = "GEKIDAN_INSIDE_RUN";
+/// 親の環境に中から呼ばれた印が無いときに付ける値。
+pub const INSIDE_RUN_VALUE: &str = "sakka";
+
+/// 起動するエージェントに渡す中から呼ばれた印の値。親の環境に空でない値があれば上書きせずにそれを使う。
+pub fn inside_run_mark(parent: Option<&str>) -> String {
+    match parent {
+        Some(v) if !v.trim().is_empty() => v.to_string(),
+        _ => INSIDE_RUN_VALUE.to_string(),
+    }
+}
 
 /// 起動するエージェントに渡す目印の値。親の環境に空でない値があれば上書きせずにそれを使う（誰が始めたかが残るように）。
 pub fn agent_mark(parent: Option<&str>) -> String {
@@ -188,7 +203,8 @@ fn command_for(args: &[String], root: &Path, prompt_file: &Path, mode: &str) -> 
         .env("SAKKA_PROMPT_FILE", prompt_file)
         .env("SAKKA_ROOT", root)
         .env("SAKKA_MODE", mode)
-        .env(ENV_DAIHON_AGENT, agent_mark(std::env::var(ENV_DAIHON_AGENT).ok().as_deref()));
+        .env(ENV_DAIHON_AGENT, agent_mark(std::env::var(ENV_DAIHON_AGENT).ok().as_deref()))
+        .env(ENV_INSIDE_RUN, inside_run_mark(std::env::var(ENV_INSIDE_RUN).ok().as_deref()));
     Ok(cmd)
 }
 
@@ -293,6 +309,19 @@ mod tests {
             .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()));
         let m = mark.expect("DAIHON_AGENT が付いていない");
         assert!(!m.trim().is_empty());
+        let inside = cmd
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new(ENV_INSIDE_RUN))
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()));
+        assert!(!inside.expect("GEKIDAN_INSIDE_RUN が付いていない").trim().is_empty());
+    }
+
+    #[test]
+    fn inside_run_mark_defaults_and_keeps_parent() {
+        assert_eq!(inside_run_mark(None), "sakka");
+        assert_eq!(inside_run_mark(Some("")), "sakka");
+        assert_eq!(inside_run_mark(Some(" ")), "sakka");
+        assert_eq!(inside_run_mark(Some("outer-x")), "outer-x");
     }
 
     #[test]

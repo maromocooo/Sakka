@@ -194,7 +194,7 @@ sakka sessions --root path/to/product
 | `{kickoff}` | 最初に送る短い依頼 |
 | `{root}` | 対象のリポジトリ |
 
-起動したプロセスには、環境変数 `SAKKA_PROMPT_FILE`（プロンプトのファイル）・`SAKKA_ROOT`・`SAKKA_MODE` と、エージェントの目印 `DAIHON_AGENT`（値は `sakka-agent`。親の環境にもう空でない `DAIHON_AGENT` があれば、その値のまま渡す）も渡します。作業ディレクトリは対象のリポジトリです。目印があるので、Sakka が起動したエージェントが打った `daihon check`・`daihon approve` は断られ、人の記録になりません。人の確認と承認は、人が自分の端末で打ちます。
+起動したプロセスには、環境変数 `SAKKA_PROMPT_FILE`（プロンプトのファイル）・`SAKKA_ROOT`・`SAKKA_MODE` と、エージェントの目印 `DAIHON_AGENT`（値は `sakka-agent`。親の環境にもう空でない `DAIHON_AGENT` があれば、その値のまま渡す）と、中から呼ばれた印 `GEKIDAN_INSIDE_RUN`（値は `sakka`。親の環境にもう空でない値があれば、その値のまま渡す）も渡します。作業ディレクトリは対象のリポジトリです。目印があるので、Sakka が起動したエージェントが打った `daihon check`・`daihon approve` は断られ、人の記録になりません。人の確認と承認は、人が自分の端末で打ちます。`GEKIDAN_INSIDE_RUN` があるので、そのエージェントが打った `gekidan ask`・`gekidan new`・`gekidan answer` と `kantoku fix --enqueue`・`--dequeue` も断られ、自分で次の仕事を増やせません。
 
 既定のコマンド:
 
