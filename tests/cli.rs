@@ -40,10 +40,21 @@ fn ceiling(root: &Path) -> String {
 
 /// テスト用の git の設定（名義だけ）。使う人の `~/.gitconfig`（名義・署名など）を拾わないように、
 /// `sakka` はいつもこれを `GIT_CONFIG_GLOBAL` にして動かす（名義なしを試すときは `/dev/null` で上書きする）。
+///
+/// 全部のテストで共有するので、並列に走るほかのテストが書きかけ（空）を読まないように、
+/// 書くのは最初の 1 回だけにし、さらに別の名前で書き終えてから名前を変えて置く
+/// （同じ target を使う別の `cargo test` が同時に走っても、空のファイルは見えない）。
 fn test_gitconfig() -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sakka-test.gitconfig");
-    fs::write(&path, "[user]\n\tname = sakka-test\n\temail = sakka-test@example.invalid\n[commit]\n\tgpgsign = false\n").unwrap();
-    path
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let path = dir.join("sakka-test.gitconfig");
+        let tmp = dir.join(format!("sakka-test.gitconfig.{}.tmp", std::process::id()));
+        fs::write(&tmp, "[user]\n\tname = sakka-test\n\temail = sakka-test@example.invalid\n[commit]\n\tgpgsign = false\n").unwrap();
+        fs::rename(&tmp, &path).unwrap();
+        path
+    })
+    .clone()
 }
 
 fn sakka(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
