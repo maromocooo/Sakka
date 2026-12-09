@@ -85,6 +85,14 @@ Kantoku のデーモンがリポジトリで修正ループを回しているあ
 - Sakka は印のファイルを読むだけで、確かめるのに `kantoku` を呼びません。ファイルが無い・読めない・`pid` のプロセスが動いていない（古い印）ときは、今までどおり動きます。
 - 読むだけのコマンド（`sakka summary`・`sakka sessions`・`sakka validate`・`sakka prompt`）は、印があっても今までどおり動きます。とりまとめ役が手で打つ `kantoku fix` は印を置かないので、Sakka を止めません。
 
+### Sakka が台本を書いているあいだ
+
+台本を書くコマンド（`sakka write`・`sakka consult`・`sakka add`・`sakka brief`・`sakka answer`）は、書いているあいだ、印のファイル `.kantoku/sakka-writing.json` を置きます。中身は `pid`（その `sakka` のプロセス番号）・`command`（`write`・`consult`・`add`・`brief`・`answer` のどれか）・`started_at`（始めた時刻。RFC 3339）の JSON のオブジェクトです。印はエージェントを起動する前に置き（`.kantoku/` が無ければ作ります）、終わるとき（自動の commit のあと、エージェントが失敗したとき、形式チェックで止まったとき）に終了コードによらず消します。Kantoku のデーモンはこの印を見て、次の修正ループを始めるのを待ちます。
+
+- 印は一時ファイルに書いてから名前を変えて置くので、読む側が書きかけを読むことはありません。
+- 印を消すのは、印の `pid` がその `sakka` 自身のプロセス番号のときだけです。ほかの `sakka` が置き直した印は消しません。
+- デーモンが修正ループを回していて断るとき（終了コード 75）は、印を置きません。印のファイルは Sakka の自動の commit に入りません。
+
 ### 例
 
 ```bash

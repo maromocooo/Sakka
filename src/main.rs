@@ -14,6 +14,7 @@ use sakka::add;
 use sakka::autocommit::{self, Outcome, RepoState, Skip};
 use sakka::brief;
 use sakka::busy;
+use sakka::writing;
 use sakka::answer;
 use daihon_core::Project;
 
@@ -164,11 +165,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let root = cli.root;
     let command = cli.command.unwrap_or(Cmd::Write(AgentArg::default()));
     // デーモンが修正ループを回しているあいだは、台本を書くコマンドを起動の前に断る（読むだけのコマンドは断らない）。
-    if let Some(json) = writes_script(&command)
+    if let Some((json, _)) = writes_script(&command)
         && let Some(mark) = busy::running(&root)
     {
         return Ok(refuse_busy(json, &mark));
     }
+    // 台本を書くコマンドは、エージェントを起動する前に「書いている」印を置き、終わるとき（終了コードによらず）に消す。
+    let _writing = writes_script(&command).and_then(|(_, name)| begin_writing(&root, name));
     match command {
         Cmd::Write(a) => cmd_session(&root, &a, Request::default()),
         Cmd::Consult { spike, finding, agent } => {
@@ -201,12 +204,30 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 }
 
-/// 台本を書くコマンドなら `Some(--json の有無)`、読むだけのコマンドなら `None`。
-fn writes_script(cmd: &Cmd) -> Option<bool> {
+/// 台本を書くコマンドなら `Some((--json の有無, 印に書くコマンドの名前))`、読むだけのコマンドなら `None`。
+fn writes_script(cmd: &Cmd) -> Option<(bool, &'static str)> {
     match cmd {
-        Cmd::Write(_) | Cmd::Consult { .. } | Cmd::Add { .. } => Some(false),
-        Cmd::Brief { json, .. } | Cmd::Answer { json, .. } => Some(*json),
+        Cmd::Write(_) => Some((false, "write")),
+        Cmd::Consult { .. } => Some((false, "consult")),
+        Cmd::Add { .. } => Some((false, "add")),
+        Cmd::Brief { json, .. } => Some((*json, "brief")),
+        Cmd::Answer { json, .. } => Some((*json, "answer")),
         Cmd::Prompt(_) | Cmd::Install { .. } | Cmd::Summary { .. } | Cmd::Validate | Cmd::Sessions { .. } | Cmd::BuildInfo { .. } => None,
+    }
+}
+
+/// 「書いている」印を置く。リポジトリのフォルダが無いときは置かない（あとの読み込みがエラーを出す）。
+/// 置けないときは、知らせるだけで書くのは止めない。
+fn begin_writing(root: &Path, command: &str) -> Option<writing::Guard> {
+    if !root.is_dir() {
+        return None;
+    }
+    match writing::begin(root, command) {
+        Ok(g) => Some(g),
+        Err(e) => {
+            eprintln!("注意: 書いている印（{}）を置けませんでした: {e:#}", writing::WRITING_FILE);
+            None
+        }
     }
 }
 

@@ -13,3 +13,4 @@ pub mod install;
 pub mod prompt;
 pub mod skill;
 pub mod summary;
+pub mod writing;
