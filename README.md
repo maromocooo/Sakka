@@ -85,6 +85,14 @@ While Kantoku's daemon runs a fix loop in the repository, it leaves the mark `.k
 - Sakka only reads the mark; it never runs `kantoku` to find out. When the file is missing, cannot be read, or its `pid` is no longer running (a stale mark), the commands work as usual.
 - Read-only commands (`sakka summary`, `sakka sessions`, `sakka validate`, `sakka prompt`) work as usual even while the mark is there. A fix loop you start by hand with `kantoku fix` does not leave the mark, so it does not stop Sakka.
 
+### While Sakka is writing the script
+
+While a command that writes the script (`sakka write`, `sakka consult`, `sakka add`, `sakka brief` or `sakka answer`) is running, it leaves the mark `.kantoku/sakka-writing.json`, a JSON object with `pid` (the process ID of that `sakka`), `command` (`write`, `consult`, `add`, `brief` or `answer`) and `started_at` (RFC 3339). It puts the mark before starting the agent, creating `.kantoku/` if needed, and removes it when it finishes, whatever the exit code (after the automatic commit, when the agent fails, or when it stops on validation errors). Kantoku's daemon reads this mark and waits before starting the next fix loop.
+
+- The mark is written to a temporary file and then renamed, so readers never see a half-written file.
+- Sakka removes the mark only when its `pid` is the process ID of that `sakka`; a mark put back by another `sakka` is left alone.
+- When Sakka refuses because the daemon is running a fix loop (exit code 75), it does not leave the mark. The mark is never included in Sakka's automatic commit.
+
 ### Examples
 
 ```bash
