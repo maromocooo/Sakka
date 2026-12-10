@@ -269,14 +269,8 @@ pub const RECORD_FILE: &str = "session.json";
 /// 新しい問答を始める: id と時刻を決め、記録のフォルダを作って依頼の本文を写す。
 pub fn start_session(ws: &Workspace, brief: &str) -> Result<(String, String, PathBuf)> {
     let (id, at) = new_session_id();
-    let state = ws.root.join(&ws.config.state_dir);
-    fs::create_dir_all(&state).with_context(|| format!("実行時ディレクトリを作れません: {}", state.display()))?;
     // 実行時ディレクトリは git に入れない（daihon の手元の記録と同じやり方）。
-    let ignore = state.join(".gitignore");
-    if !ignore.exists() {
-        fs::write(&ignore, "# daihon・sakka の手元の記録（git には載せない）\n*\n")
-            .with_context(|| format!("{} を書けません", ignore.display()))?;
-    }
+    crate::agent::ensure_state_dir(&ws.root.join(&ws.config.state_dir))?;
     let dir = sessions_dir(ws).join(&id);
     fs::create_dir_all(&dir).with_context(|| format!("問答の記録のフォルダを作れません: {}", dir.display()))?;
     fs::write(dir.join(BRIEF_FILE), brief).with_context(|| format!("依頼の本文を写せません: {}", dir.display()))?;

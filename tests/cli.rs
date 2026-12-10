@@ -528,7 +528,7 @@ fn add_with_fake_oneshot_agent_writes_one_row() {
         tmp.path(),
         "oneshot.sh",
         r#"#!/bin/sh
-case "$1" in *夜は通知を止めたい*) ;; *) echo "要望が渡っていない" >&2; exit 3;; esac
+case "$(cat "$SAKKA_PROMPT_FILE")" in *夜は通知を止めたい*) ;; *) echo "要望が渡っていない" >&2; exit 3;; esac
 cat <<'JSON'
 案はこちらです。
 {"id": "quiet-hours", "priority": "P3", "personas": ["solo-dev"], "summary": "夜のあいだは通知を止める", "group": "知らせと呼び出し", "risk": [], "after": ["done-notify"], "tags": [], "declined": false, "reason": null, "priority_rationale": "通知が出せてからでよい", "overlaps": []}

@@ -241,6 +241,11 @@ fn refuse_busy(json: bool, mark: &busy::Running) -> ExitCode {
     ExitCode::from(busy::EXIT_BUSY)
 }
 
+/// 実行時ディレクトリ（`.daihon.toml` の `state_dir`。指示のファイルと問答の記録の置き場）。
+fn state_dir(ws: &Workspace) -> PathBuf {
+    ws.root.join(&ws.config.state_dir)
+}
+
 fn exit_for(ws: &Workspace) -> ExitCode {
     match &ws.project {
         Some(p) if p.report.errors() > 0 => ExitCode::from(1),
@@ -257,8 +262,9 @@ fn cmd_session(root: &Path, args: &AgentArg, req: Request) -> Result<ExitCode> {
     let human_mark = summary::HumanLogMark::capture(&ws.root);
     let text = prompt::build(&ws, &req)?;
     let template = agent::interactive_command(kind)?;
-    eprintln!("Sakka: `{}` を起動します（モード: {}）。終わったら形式チェックと今回の差分を出します。", template[0], req.mode().as_str());
-    let status = agent::run_interactive(&template, &text, &prompt::kickoff(&req), &ws.root, req.mode().as_str())?;
+    let launch = agent::prepare(&template, &text, &prompt::kickoff(&req), &ws.root, &state_dir(&ws), false)?;
+    eprintln!("Sakka: `{}` を起動します（モード: {}）。終わったら形式チェックと今回の差分を出します。", template.program(), req.mode().as_str());
+    let status = agent::run_interactive(launch, &ws.root, req.mode().as_str())?;
     if !status.success() {
         eprintln!("注意: エージェントが終了コード {:?} で終わりました。", status.code());
     }
@@ -396,7 +402,14 @@ fn cmd_add(root: &Path, request: &str, yes: bool, args: &AgentArg) -> Result<Exi
     let start = autocommit::Before::capture(&ws.root, &ws.script_dir());
     let Some(project) = ws.v2() else { bail!("`sakka add` は v2 の台本があるリポジトリで使います（新しく作るなら `sakka write`）") };
     let template = agent::oneshot_command(kind)?;
-    let output = agent::run_oneshot(&template, &add::build_prompt(&ws, request), &ws.root)?;
+    let launch = agent::prepare(&template, &add::build_prompt(&ws, request), prompt::LEAD_ADD, &ws.root, &state_dir(&ws), true)?;
+    let (output, read) = agent::run_oneshot(launch, &ws.root, "add")?;
+    // 読み落としがあれば、形式チェックを通らない案と同じに、案を書かない。
+    if let Some(line) = read.message() {
+        println!("{line}");
+        println!("指示のファイルを読みきっていない答えなので、案を書きません。");
+        return Ok(ExitCode::from(1));
+    }
     let proposal = add::propose(&ws, project, &output)?;
     print!("{}", add::render_proposal(&proposal));
     let errors = add::new_errors(&ws, project, &proposal);
@@ -457,17 +470,30 @@ struct Round {
     /// 今回エージェントが出した質問（id は `q1` からの仮の番号）。
     questions: Vec<brief::Question>,
     notes: Vec<String>,
+    /// 読み落としの確かめ（1 回きりの既定の起動だけ確かめる）。
+    read: agent::ReadCheck,
+}
+
+impl Round {
+    /// 形式チェックのエラーが無く、読み落としも無い。
+    fn ok(&self) -> bool {
+        self.counts.errors == 0 && self.read.ok
+    }
 }
 
 /// エージェントを対話なしで 1 回だけ起動し、形式チェック・今回の差分・commit まで済ませる（`brief`・`answer` で同じ）。
-fn run_round(ws: &Workspace, template: &[String], prompt_text: &str, args: &AgentArg, say: &Say, mode: &str, session: &str) -> Result<Round> {
+fn run_round(ws: &Workspace, launch: agent::Launch, args: &AgentArg, say: &Say, mode: &str, session: &str) -> Result<Round> {
     let start = autocommit::Before::capture(&ws.root, &ws.script_dir());
     let human_mark = summary::HumanLogMark::capture(&ws.root);
-    say.line(&format!("Sakka: `{}` を対話なしで 1 回だけ起動します（問答 {session}）。終わったら形式チェックと今回の差分を出します。", template[0]));
-    let run = agent::run_oneshot_capture(template, prompt_text, &ws.root, mode)?;
+    let program = launch.args.first().cloned().unwrap_or_default();
+    say.line(&format!("Sakka: `{program}` を対話なしで 1 回だけ起動します（問答 {session}）。終わったら形式チェックと今回の差分を出します。"));
+    let run = agent::run_oneshot_capture(launch, &ws.root, mode)?;
     let agent_ok = run.status.success();
     if !agent_ok {
         say.line(&format!("注意: エージェントが終了コード {:?} で終わりました。", run.status.code()));
+    }
+    if let Some(line) = run.read.message() {
+        say.line(&line);
     }
 
     let after = Workspace::open(&ws.root)?;
@@ -511,6 +537,8 @@ fn run_round(ws: &Workspace, template: &[String], prompt_text: &str, args: &Agen
         Some(Skip::AgentFailed)
     } else if counts.errors > 0 {
         Some(Skip::ValidationErrors)
+    } else if !run.read.ok {
+        Some(Skip::ReadMissed)
     } else {
         None
     };
@@ -556,6 +584,7 @@ fn run_round(ws: &Workspace, template: &[String], prompt_text: &str, args: &Agen
         stdout: run.stdout,
         questions,
         notes,
+        read: run.read,
     })
 }
 
@@ -590,7 +619,7 @@ fn finish_round(
         }
     }
     say.line(&format!("問答の記録: {}", session_dir.display()));
-    let ok = round.counts.errors == 0;
+    let ok = round.ok();
     if json {
         let mut out = serde_json::json!({
             "ok": ok,
@@ -604,6 +633,7 @@ fn finish_round(
             "session_dir": session_dir.display().to_string(),
             "agent": { "exit_code": round.exit_code, "success": round.agent_ok },
             "notes": round.notes,
+            "read": round.read,
         });
         if let (Some(by), Some(o)) = (answered_by, out.as_object_mut()) {
             o.insert("answered_by".into(), by);
@@ -628,14 +658,19 @@ fn cmd_brief(root: &Path, file: &Path, json: bool, args: &AgentArg) -> Result<Ex
         Err(e) => return Ok(refuse(json, &e)),
     };
 
-    let (session, at, session_dir) = brief::start_session(&ws, &text)?;
+    // 指示のファイルを置いてから問答を始める（全文を差し込むテンプレートが大きすぎて止めるときは、問答を残さない）。
     let prompt_text = prompt::build_brief(&ws, &text);
-    let round = run_round(&ws, &template, &prompt_text, args, &say, "brief", &session)?;
+    let launch = match agent::prepare(&template, &prompt_text, prompt::LEAD_BRIEF, &ws.root, &state_dir(&ws), true) {
+        Ok(l) => l,
+        Err(e) => return Ok(refuse(json, &e)),
+    };
+    let (session, at, session_dir) = brief::start_session(&ws, &text)?;
+    let round = run_round(&ws, launch, args, &say, "brief", &session)?;
     let questions = round.questions.clone();
     let record = brief::SessionRecord {
         session: session.clone(),
         at: at.clone(),
-        ok: round.counts.errors == 0,
+        ok: round.ok(),
         validate: round.counts,
         questions: questions.clone(),
         changes: round.changes.clone(),
@@ -684,7 +719,11 @@ fn cmd_answer(root: &Path, file: &Path, session: &str, json: bool, args: &AgentA
         &ws,
         &prompt::AnswerInput { brief: &brief_text, asked: &asked, earlier: &record.answers, now: &new_answers, unanswered: &unanswered },
     );
-    let round = run_round(&ws, &template, &prompt_text, args, &say, "answer", session)?;
+    let launch = match agent::prepare(&template, &prompt_text, prompt::LEAD_ANSWER, &ws.root, &state_dir(&ws), true) {
+        Ok(l) => l,
+        Err(e) => return Ok(refuse(json, &e)),
+    };
+    let round = run_round(&ws, launch, args, &say, "answer", session)?;
 
     // 残る質問: 答えていない前の質問（前と同じ id）と、今回出た新しい質問（前の id と重ならない id）。
     let fresh = brief::renumber_after(round.questions.clone(), &asked);
@@ -697,7 +736,7 @@ fn cmd_answer(root: &Path, file: &Path, session: &str, json: bool, args: &AgentA
     let updated = brief::SessionRecord {
         session: record.session.clone(),
         at: record.at.clone(),
-        ok: round.counts.errors == 0,
+        ok: round.ok(),
         validate: round.counts,
         questions: questions.clone(),
         changes: round.changes.clone(),

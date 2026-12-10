@@ -58,7 +58,7 @@ pub fn spec_part2() -> &'static str {
     }
 }
 
-/// エージェントに最初に送る短い依頼（全文はシステムプロンプトか、プロンプトのファイルで渡す）。
+/// エージェントに最初に送る短い依頼の 1 文目（このあとに、指示のファイルを読むように言う文が続く）。
 pub fn kickoff(req: &Request) -> String {
     let what = match req.mode() {
         Mode::Write => "台本を書く対話",
@@ -66,10 +66,18 @@ pub fn kickoff(req: &Request) -> String {
         Mode::Consult => "先行調査の結果や発見を相談する対話",
         Mode::Migrate => "v1 から移した台本を書き直す対話",
     };
-    format!("Sakka として、{what}を始めてください。指示どおり、まず今の台本で先に知らせるべきことを短く見せてから、私に問いかけてください。")
+    format!("Sakka として、{what}を始めてください。下の指示のファイルを読んだら、指示どおり、まず今の台本で先に知らせるべきことを短く見せてから、私に問いかけてください。")
 }
 
-const SEP: &str = "\n\n==========\n\n";
+/// `sakka add` の短い文の 1 文目。
+pub const LEAD_ADD: &str = "Sakka の、一覧に 1 行足す係として、下の指示のファイルを読み、指示のとおりに 1 回だけ答えてください。";
+/// `sakka brief` の短い文の 1 文目。
+pub const LEAD_BRIEF: &str = "Sakka として、下の指示のファイルを読み、指示にある依頼のとおりに、対話なしで 1 回だけ台本を書いてください。";
+/// `sakka answer` の短い文の 1 文目。
+pub const LEAD_ANSWER: &str = "Sakka として、下の指示のファイルを読み、指示にある答えを受けて、対話なしで 1 回だけ台本の続きを書いてください。";
+
+/// 章（スキル・このセッションでやること・今の台本・形式の仕様）の区切り。指示のファイルはここでも分ける。
+pub const SECTION_SEP: &str = "\n\n==========\n\n";
 
 /// プロンプト全体を組み立てる。
 pub fn build(ws: &Workspace, req: &Request) -> Result<String> {
@@ -207,16 +215,16 @@ fn assemble(ws: &Workspace, session: &str) -> String {
          4. 形式の仕様（Daihon の `docs/scenario-format.md` 第 2 部。形式の正本）\n\n\
          スキルの「形式の仕様の読み方」にある `daihon spec` は、4 が入っているので実行しなくてよい。",
     );
-    out.push_str(SEP);
+    out.push_str(SECTION_SEP);
     out.push_str("# 1. Sakka のスキル\n\n");
     out.push_str(&skill::render_for_prompt());
-    out.push_str(SEP);
+    out.push_str(SECTION_SEP);
     out.push_str("# 2. このセッションでやること\n\n");
     out.push_str(session);
-    out.push_str(SEP);
+    out.push_str(SECTION_SEP);
     out.push_str("# 3. 今の台本\n\n");
     out.push_str(&render_summary(ws));
-    out.push_str(SEP);
+    out.push_str(SECTION_SEP);
     out.push_str("# 4. 形式の仕様（Daihon の docs/scenario-format.md 第 2 部）\n\n");
     out.push_str(spec_part2());
     if !out.ends_with('\n') {

@@ -116,6 +116,8 @@ pub enum Skip {
     ValidationErrors,
     /// エージェントが正常に終わらなかった。
     AgentFailed,
+    /// 1 回きりの既定の起動で、エージェントが指示のファイルを読み落とした（印がそろわない）。
+    ReadMissed,
 }
 
 impl Skip {
@@ -126,6 +128,7 @@ impl Skip {
                 "形式チェックにエラーがあるので、commit しませんでした（直してから、もう一度 Sakka で書くと commit されます）。"
             }
             Skip::AgentFailed => "エージェントが正常に終わらなかったので、commit しませんでした（変更はファイルに残っています）。",
+            Skip::ReadMissed => "エージェントが指示のファイルを読み落としたので、commit しませんでした（変更はファイルに残っています）。",
         }
     }
 }
