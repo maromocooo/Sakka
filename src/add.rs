@@ -69,7 +69,7 @@ fn spec_chapter_14() -> &'static str {
     }
 }
 
-/// エージェントに渡すプロンプト。
+/// エージェントに渡すプロンプト（決まり・今の台本・一覧の形式・要望を、章の区切りで分ける。指示のファイルもここで分ける）。
 pub fn build_prompt(ws: &Workspace, request: &str) -> String {
     format!(
         r#"あなたは Sakka（Daihon v2 の台本を書く作家）の、シナリオを 1 行足す係です。
@@ -86,20 +86,15 @@ pub fn build_prompt(ws: &Workspace, request: &str) -> String {
 8. 既存の行と同じこと・重なることを言っていれば、`overlaps` に既存の id と理由を書く。
 
 返す JSON の形:
-{{"id": "...", "priority": "P2", "personas": ["..."], "summary": "...", "group": "..." , "risk": [], "after": [], "tags": [], "declined": false, "reason": null, "priority_rationale": "...", "overlaps": [{{"existing_id": "...", "reason": "..."}}]}}
+{{"id": "...", "priority": "P2", "personas": ["..."], "summary": "...", "group": "..." , "risk": [], "after": [], "tags": [], "declined": false, "reason": null, "priority_rationale": "...", "overlaps": [{{"existing_id": "...", "reason": "..."}}]}}{sep}{summary}{sep}## 一覧の形式（仕様 14 章）
 
-{summary}
-
-## 一覧の形式（仕様 14 章）
-
-{spec14}
-
-## ユーザーの要望
+{spec14}{sep}## ユーザーの要望
 
 {request}
 "#,
-        summary = render_summary(ws),
-        spec14 = spec_chapter_14(),
+        summary = render_summary(ws).trim_end(),
+        spec14 = spec_chapter_14().trim_end(),
+        sep = crate::prompt::SECTION_SEP,
     )
 }
 

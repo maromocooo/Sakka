@@ -141,11 +141,13 @@ sakka write --root path/to/product                              # Claude Code �
   "session": "20261206-072841-1a2b",
   "session_dir": "<リポジトリ>/.daihon/sakka/sessions/20261206-072841-1a2b",
   "agent": { "exit_code": 0, "success": true },
-  "notes": []
+  "notes": [],
+  "read": { "checked": true, "ok": true, "missing": [] }
 }
 ```
 
-- `ok` は形式チェックのエラーが 0 か。`changes` は今回足した・変えたシナリオとペルソナの 1 行ずつ（`sakka summary` と同じ形の行）。`approvals` は、承認が要るペルソナごとに、人が自分の端末で打つ `daihon approve persona <id>`。`approved_personas_changed` は、起動の前に承認済みだったのに、今回中身が変わったペルソナの id の配列（無ければ空の配列）。締めでも、ふつうの「ペルソナを変えた」とは分けて、`承認済みのペルソナを変えた` の行に出ます。書き換えは止めも戻しもせず、`approvals` にも今までどおり出ます。`notes` は、読めなかった `sakka-questions` の囲みなどの注意。
+- `ok` は形式チェックのエラーが 0 で、指示のファイルの読み落としも無いか（下の `read`）。`changes` は今回足した・変えたシナリオとペルソナの 1 行ずつ（`sakka summary` と同じ形の行）。`approvals` は、承認が要るペルソナごとに、人が自分の端末で打つ `daihon approve persona <id>`。`approved_personas_changed` は、起動の前に承認済みだったのに、今回中身が変わったペルソナの id の配列（無ければ空の配列）。締めでも、ふつうの「ペルソナを変えた」とは分けて、`承認済みのペルソナを変えた` の行に出ます。書き換えは止めも戻しもせず、`approvals` にも今までどおり出ます。`notes` は、読めなかった `sakka-questions` の囲みなどの注意。
+- `read` は既定の起動での読み落としの確かめ（下の「指示の渡し方」）。`checked` は確かめたか（1 回きりの既定のコマンドだけ。自分で決めたコマンドでは `false`）、`ok` は印がそろったか（確かめなかったときは `true`）、`missing` は印が無かった・違った指示のファイルの名前（フォルダを除いた名前）の並びです。読み落としがあれば、`ok` が `false` で、commit せず（書かれたファイルは作業中のフォルダに残る）、終了コードは 1 で、`読み落とし` とファイルの名前を 1 行で出します。
 - 形式チェックのエラーが残ったら、`ok` が `false` で、commit せず、終了コードは 1 です。エラーが 0 なら、質問が残っていても台本の変更を commit し（`--no-commit` で止められる）、終了コードは 0 です。エージェントが正常に終わらなかったときも commit せず、終了コードは 1 です。
 - 問答の記録（依頼の本文 `brief.md`、エージェントの答え `agent-output.md`、出した質問・今回の差分の行・commit の `session.json`）は、実行時ディレクトリ（`.daihon.toml` の `state_dir`、既定 `.daihon/`）の下の `sakka/sessions/<問答の id>/` に置きます。実行時ディレクトリには中身が `*` の `.gitignore` を置くので、git には入りません。
 - 呼ぶ側の環境に目印 `DAIHON_AGENT` があってもなくても動きます。起動したエージェントには、ほかのコマンドと同じく目印が付きます（親にあればその値、無ければ `sakka-agent`）。
@@ -196,26 +198,41 @@ sakka sessions --root path/to/product
 | `SAKKA_AGENT_CMD` | 対話で起動するコマンドを丸ごと差し替える（`write`・`consult`。`brief`・`answer` では使わない） |
 | `SAKKA_AGENT_ONESHOT_CMD` | 非対話の 1 回の呼び出しのコマンドを差し替える（`add`・`brief`・`answer`。標準出力に答えを出すこと） |
 
-コマンドはシェルと同じ規則で引数に分けてから、引数の中の次の文字列を置き換えます。`{prompt}` も `{prompt_file}` も無いときは、最後の引数にプロンプトの全文を足します。
+コマンドはシェルと同じ規則で引数に分けてから、引数の中の次の文字列を置き換えます。`{prompt}` も `{prompt_file}` も無いときは、最後の引数に、全文ではなく、指示のファイルを読むように言う短い文（`{kickoff}` と同じ文）を足します。この形のコマンドは、台本が大きくなっても止まりません。
 
 | 置き換える文字列 | 中身 |
 | :--- | :--- |
-| `{prompt}` | 組み立てたプロンプトの全文 |
-| `{prompt_file}` | プロンプトを書いた一時ファイルのパス（終わったら消す） |
-| `{kickoff}` | 最初に送る短い依頼 |
+| `{prompt}` | 組み立てたプロンプトの全文。これを使うコマンドは、引数のどれかが 131072 バイト以上になるとき（Linux はその大きさの引数を断る）、どの OS でも起動する前に止め、0 でない終了コードで終わり、`{prompt_file}` か `{kickoff}` を使う書き方を 1 行で案内します |
+| `{prompt_file}` | 全文を 1 つにしたファイルのパス（`.daihon/sakka/prompts/` の下。終わったら消す） |
+| `{kickoff}` | 分けた指示のファイルの置き場と数を示し、名前の順に 1 つずつ読むこと、最後の行に印が見えなければ続きを読むこと、読んだ決まりが文脈から消えたら読み直すことを言う短い文 |
 | `{root}` | 対象のリポジトリ |
 
-起動したプロセスには、環境変数 `SAKKA_PROMPT_FILE`（プロンプトのファイル）・`SAKKA_ROOT`・`SAKKA_MODE` と、エージェントの目印 `DAIHON_AGENT`（値は `sakka-agent`。親の環境にもう空でない `DAIHON_AGENT` があれば、その値のまま渡す）と、中から呼ばれた印 `GEKIDAN_INSIDE_RUN`（値は `sakka`。親の環境にもう空でない値があれば、その値のまま渡す）も渡します。作業ディレクトリは対象のリポジトリです。目印があるので、Sakka が起動したエージェントが打った `daihon check`・`daihon approve` は断られ、人の記録になりません。人の確認と承認は、人が自分の端末で打ちます。`GEKIDAN_INSIDE_RUN` があるので、そのエージェントが打った `gekidan ask`・`gekidan new`・`gekidan answer` と `kantoku fix --enqueue`・`--dequeue` も断られ、自分で次の仕事を増やせません。
+起動したプロセスには、環境変数 `SAKKA_PROMPT_FILE`（全文を 1 つにしたファイル。`{prompt_file}` と同じ場所）・`SAKKA_ROOT`・`SAKKA_MODE` と、エージェントの目印 `DAIHON_AGENT`（値は `sakka-agent`。親の環境にもう空でない `DAIHON_AGENT` があれば、その値のまま渡す）と、中から呼ばれた印 `GEKIDAN_INSIDE_RUN`（値は `sakka`。親の環境にもう空でない値があれば、その値のまま渡す）も渡します。作業ディレクトリは対象のリポジトリです。目印があるので、Sakka が起動したエージェントが打った `daihon check`・`daihon approve` は断られ、人の記録になりません。人の確認と承認は、人が自分の端末で打ちます。`GEKIDAN_INSIDE_RUN` があるので、そのエージェントが打った `gekidan ask`・`gekidan new`・`gekidan answer` と `kantoku fix --enqueue`・`--dequeue` も断られ、自分で次の仕事を増やせません。
 
 既定のコマンド:
 
 | エージェント | 対話（`write`・`consult`） | 非対話・読むだけ（`add`） | 書く 1 回きり（`brief`・`answer`） |
 | :--- | :--- | :--- | :--- |
-| claude | `claude --append-system-prompt {prompt} {kickoff}` | `claude -p --permission-mode plan {prompt}` | `claude -p {prompt} --permission-mode acceptEdits --allowedTools "<下の一覧>"` |
-| codex | `codex {prompt}` | `codex exec --sandbox read-only {prompt}` | `codex exec --sandbox workspace-write {prompt}` |
-| agy | `agy {prompt}`（仮。確かめていない） | `agy --output-format text --sandbox {prompt}` | `agy --output-format text {prompt}`（仮。確かめていない） |
+| claude | `claude --append-system-prompt {kickoff} {kickoff}` | `claude -p --permission-mode plan --append-system-prompt {kickoff} {kickoff}` | `claude -p --permission-mode acceptEdits --allowedTools "<下の一覧>" --append-system-prompt {kickoff} {kickoff}` |
+| codex | `codex {kickoff}` | `codex exec --sandbox read-only {kickoff}` | `codex exec --sandbox workspace-write {kickoff}` |
+| agy | `agy {kickoff}`（仮） | `agy --output-format text --sandbox {kickoff}` | `agy --output-format text {kickoff}`（仮） |
+
+codex と agy の既定の起動（短い最初の頼みから指示のファイルを読ませる形）は、本物のエージェントではまだ確かめていない。合わなければ `SAKKA_AGENT_CMD`・`SAKKA_AGENT_ONESHOT_CMD` で差し替えてください。Claude Code には、短い文を、システムの指示（`--append-system-prompt`。長い対話でまとめ直されても残るように）と最初の頼みの両方で渡します。codex と agy には、最初の頼み（最後の引数）としてだけ渡します。
 
 書く 1 回きり（`sakka brief`・`sakka answer`）の既定は、ファイルの編集を許し、許すコマンドは下の「対話なしで回すとき」の一覧と同じです（Claude Code では `Read Edit Write Glob Grep` と、その一覧の `Bash(…)`）。`daihon check`・`daihon approve` は許さず、許しの確認を全部飛ばす形（`bypassPermissions`・`--dangerously-skip-permissions` など）も使いません。`sakka add` の既定（読むだけ）は変えていません。
+
+### 指示の渡し方
+
+指示の全文（スキル・このセッションでやること・今の台本の要約・形式の仕様）は、引数にも環境変数にも載せません。Linux は大きすぎる引数 1 つを断り、指示の全文は台本が空でもその上限を超えるためです。代わりに、回ごとに、実行時ディレクトリ（`.daihon.toml` の `state_dir`、既定 `.daihon/`）の下の `sakka/prompts/`（既定では `.daihon/sakka/prompts`）に、次のファイルを置きます。
+
+- 全文を 1 つにしたファイル（`{prompt_file}`・`SAKKA_PROMPT_FILE`）
+- 同じ中身を、1 つが 32768 バイト以下になるように分けたファイル（その回だけのフォルダにまとめる）。スキル・このセッションでやること・今の台本の要約・形式の仕様の区切りで分け、大きいものは、できるだけ見出しの前で、少なくとも行の区切りでさらに分けます。名前の順が読む順です。
+
+分けたファイルの最後の行には、何番めか（`n/N`。N はその回のファイルの数）と、ファイルごと・回ごとに違う値の印があります。印の行を除いて名前の順につなぐと、全文と同じになります。引数には `{kickoff}` の短い文だけを載せるので、台本が大きくなっても引数は大きくならず（1 つが 16384 バイト以下）、ファイルの数が増えるだけです。
+
+エージェントが終わったら（終了コードによらず）、その回に置いたファイルとフォルダを全部消します。対話では、対話が続くあいだは消しません（読み直せるように）。Sakka が途中で止められてファイルが残っても、次の回の Sakka が消します（動いている別の回の Sakka のファイルは消しません）。実行時ディレクトリには中身が `*` の `.gitignore` を置くので、これらのファイルは git にも自動の commit にも入らず、`sakka sessions` にも出ません。
+
+1 回きりの既定のコマンド（`sakka add`・`sakka brief`・`sakka answer`）では、Sakka が道具の側でも読み落としを確かめます。短い文で、答えの最後の行に `SAKKA-READ:` に続けて、読んだファイルの印の値を読んだ順に並べるように頼み、その行が無い・値が足りない・違うときは、`brief`・`answer` は形式チェックのエラーがあるときと同じ扱い（自動の commit をしない、終了コード 1、`--json` の `ok` が `false`）、`add` は案を書かずに終了コード 1 で終わり、どれも `読み落とし` と、印が無かった・違ったファイルの名前を 1 行で出します。自分で決めたコマンドと対話（`write`・`consult`）では、この確かめはしません。
 
 例（テスト用の偽のエージェント）:
 
@@ -253,7 +270,7 @@ SAKKA_AGENT_CMD='claude -p
   "Bash(sakka validate:*)" "Bash(sakka summary:*)" "Bash(sakka prompt:*)"
   "Bash(kantoku spike list:*)" "Bash(kantoku manual:*)"
   "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)"
-  --append-system-prompt {prompt} {kickoff}' sakka write
+  --append-system-prompt {kickoff} {kickoff}' sakka write
 ```
 
 ## 構成
@@ -263,7 +280,7 @@ skills/sakka/SKILL.md              スキルの本体（ふるまいの決まり
 skills/sakka/reference/            場面ごとの参照: questions.md（問いかけ）・consult.md（相談と発見の仕分け）・migrate.md（v1 からの移行）
 src/context.rs                     daihon-core で台本を読み、今の台本の要約を作る
 src/prompt.rs                      プロンプトを組み立てる（モードごとの「このセッションでやること」）
-src/agent.rs                       エージェントの起動（差し替え口）
+src/agent.rs                       エージェントの起動（差し替え口、指示のファイル、読み落としの確かめ）
 src/summary.rs                     今回の差分（スナップショットか git の過去の時点と比べる）と形式チェックの表示
 src/autocommit.rs                  締めの自動 commit（台本の中身だけ。必要なら git init）と、いちばん新しい sakka: の commit を探す
 src/install.rs                     スキルを入れる
@@ -271,6 +288,7 @@ src/add.rs                         sakka add
 src/brief.rs                       sakka brief・sakka sessions（依頼のファイルの確かめ、sakka-questions の読み取り、問答の記録）
 src/answer.rs                      sakka answer（答えのファイルの確かめ、プロンプトの答えの行）
 src/build_info.rs, src/source_hash.rs, build.rs   sakka build-info（ビルドスクリプトが commit とソースのハッシュを実行ファイルに入れる）
+tests/arg_size.rs                  大きな台本で、既定のコマンド 9 つの引数 1 つずつの大きさ（どの OS でも同じに回る）
 tests/cli.rs                       統合テスト（偽のエージェントのシェルスクリプトを差す。本物のモデルは呼ばない）
 tests/fixtures/example-v2/         Daihon の examples/v2 の写し
 ```

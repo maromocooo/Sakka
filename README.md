@@ -141,11 +141,13 @@ The shape of the `--json` output:
   "session": "20261206-072841-1a2b",
   "session_dir": "<repo>/.daihon/sakka/sessions/20261206-072841-1a2b",
   "agent": { "exit_code": 0, "success": true },
-  "notes": []
+  "notes": [],
+  "read": { "checked": true, "ok": true, "missing": [] }
 }
 ```
 
-- `ok` is whether validation has 0 errors. `changes` lists the scenarios and personas added or changed in this run, one line each (the same lines as `sakka summary`). `approvals` has, for each persona that needs approval, the `daihon approve persona <id>` a person types in their own terminal. `approved_personas_changed` has the ids of personas that were approved before the run and whose contents changed in it (an empty array when there are none). Such a change is also shown on its own line, apart from the usual persona lines; the change is not blocked or undone, and `approvals` still lists the persona. `notes` holds warnings such as a `sakka-questions` fence that could not be read.
+- `ok` is whether validation has 0 errors and nothing was missed in reading the instruction files (see `read` below). `changes` lists the scenarios and personas added or changed in this run, one line each (the same lines as `sakka summary`). `approvals` has, for each persona that needs approval, the `daihon approve persona <id>` a person types in their own terminal. `approved_personas_changed` has the ids of personas that were approved before the run and whose contents changed in it (an empty array when there are none). Such a change is also shown on its own line, apart from the usual persona lines; the change is not blocked or undone, and `approvals` still lists the persona. `notes` holds warnings such as a `sakka-questions` fence that could not be read.
+- `read` is the reading check of the default commands (see "How the instructions are passed" below): `checked` is whether Sakka checked it (only the default one-shot commands; `false` with your own command), `ok` is whether every mark came back (`true` when not checked), and `missing` lists the names of the instruction files (without the folder) whose mark was missing or wrong. When something was missed, `ok` is `false`, nothing is committed (the files the agent wrote stay in the working tree), the exit code is 1, and one line names the files.
 - When validation errors remain, `ok` is `false`, nothing is committed, and the exit code is 1. With 0 errors, the script changes are committed even when questions remain (`--no-commit` stops that), and the exit code is 0. When the agent does not end normally, nothing is committed and the exit code is 1.
 - The session record (the brief `brief.md`, the agent's answer `agent-output.md`, and `session.json` with the questions, the changed lines and the commit) is kept under `sakka/sessions/<session id>/` in the runtime directory (`state_dir` in `.daihon.toml`, `.daihon/` by default). The runtime directory gets a `.gitignore` containing `*`, so it never goes into Git.
 - It works whether or not the caller's environment has the mark `DAIHON_AGENT`. The started agent gets the mark as with the other commands (the parent's value if any, otherwise `sakka-agent`).
@@ -196,26 +198,41 @@ sakka sessions --root path/to/product
 | `SAKKA_AGENT_CMD` | Replaces the whole command started for a dialogue (`write`, `consult`; not used by `brief` or `answer`) |
 | `SAKKA_AGENT_ONESHOT_CMD` | Replaces the command of the single non-interactive call (`add`, `brief`, `answer`; it must print its answer to standard output) |
 
-The command is split into arguments with the same rules as a shell, and then these strings inside the arguments are replaced. When neither `{prompt}` nor `{prompt_file}` is present, the full prompt is added as the last argument.
+The command is split into arguments with the same rules as a shell, and then these strings inside the arguments are replaced. When neither `{prompt}` nor `{prompt_file}` is present, the short text of `{kickoff}` (which tells the agent to read the instruction files) is added as the last argument, not the full prompt. Such a command never stops, however large the script grows.
 
 | String | Replaced with |
 | :--- | :--- |
-| `{prompt}` | The full assembled prompt |
-| `{prompt_file}` | The path of a temporary file holding the prompt (removed at the end) |
-| `{kickoff}` | The short first request |
+| `{prompt}` | The full assembled prompt. A command that uses it stops before starting, on every OS, when any argument would be 131072 bytes or more (Linux refuses such an argument): Sakka exits with a non-zero code and prints one line that suggests `{prompt_file}` or `{kickoff}` instead |
+| `{prompt_file}` | The path of the file holding the whole prompt in one piece, under `.daihon/sakka/prompts/` (removed at the end) |
+| `{kickoff}` | The short text that tells the agent where the split instruction files are and how many there are, to read them one by one in name order, to keep reading when the mark is not on the last line, and to read them again when the rules have dropped out of its context |
 | `{root}` | The target repository |
 
-The started process also gets the environment variables `SAKKA_PROMPT_FILE` (the prompt file), `SAKKA_ROOT`, `SAKKA_MODE`, and the agent mark `DAIHON_AGENT` (value `sakka-agent`; if the parent environment already has a non-empty `DAIHON_AGENT`, that value is passed on unchanged), and the inside-run mark `GEKIDAN_INSIDE_RUN` (value `sakka`; a non-empty value in the parent environment is passed on unchanged). Its working directory is the target repository. Because of the mark, `daihon check` and `daihon approve` run by an agent that Sakka started are refused and leave no human record. Human checks and approvals are run by a person in their own terminal. Because of `GEKIDAN_INSIDE_RUN`, `gekidan ask`, `gekidan new`, `gekidan answer` and `kantoku fix --enqueue`/`--dequeue` run by such an agent are refused too, so it cannot add work for itself.
+The started process also gets the environment variables `SAKKA_PROMPT_FILE` (the whole prompt in one file, the same path as `{prompt_file}`), `SAKKA_ROOT`, `SAKKA_MODE`, and the agent mark `DAIHON_AGENT` (value `sakka-agent`; if the parent environment already has a non-empty `DAIHON_AGENT`, that value is passed on unchanged), and the inside-run mark `GEKIDAN_INSIDE_RUN` (value `sakka`; a non-empty value in the parent environment is passed on unchanged). Its working directory is the target repository. Because of the mark, `daihon check` and `daihon approve` run by an agent that Sakka started are refused and leave no human record. Human checks and approvals are run by a person in their own terminal. Because of `GEKIDAN_INSIDE_RUN`, `gekidan ask`, `gekidan new`, `gekidan answer` and `kantoku fix --enqueue`/`--dequeue` run by such an agent are refused too, so it cannot add work for itself.
 
 Default commands:
 
 | Agent | Dialogue (`write`, `consult`) | Non-interactive, read-only (`add`) | Write once (`brief`, `answer`) |
 | :--- | :--- | :--- | :--- |
-| claude | `claude --append-system-prompt {prompt} {kickoff}` | `claude -p --permission-mode plan {prompt}` | `claude -p {prompt} --permission-mode acceptEdits --allowedTools "<the list below>"` |
-| codex | `codex {prompt}` | `codex exec --sandbox read-only {prompt}` | `codex exec --sandbox workspace-write {prompt}` |
-| agy | `agy {prompt}` (provisional, not verified) | `agy --output-format text --sandbox {prompt}` | `agy --output-format text {prompt}` (provisional, not verified) |
+| claude | `claude --append-system-prompt {kickoff} {kickoff}` | `claude -p --permission-mode plan --append-system-prompt {kickoff} {kickoff}` | `claude -p --permission-mode acceptEdits --allowedTools "<the list below>" --append-system-prompt {kickoff} {kickoff}` |
+| codex | `codex {kickoff}` | `codex exec --sandbox read-only {kickoff}` | `codex exec --sandbox workspace-write {kickoff}` |
+| agy | `agy {kickoff}` (provisional) | `agy --output-format text --sandbox {kickoff}` | `agy --output-format text {kickoff}` (provisional) |
+
+The default commands of codex and agy (reading the instruction files from a short first request) are not verified with the real agents yet. If they do not work for you, replace them with `SAKKA_AGENT_CMD` or `SAKKA_AGENT_ONESHOT_CMD`. Claude Code gets the short text twice: through the system prompt (`--append-system-prompt`, so that it survives when a long dialogue is compacted) and as the first request; codex and agy get it only as the first request (the last argument).
 
 The write-once default (`sakka brief`, `sakka answer`) allows editing files, and allows the same commands as the list in "Running without a dialogue" below (in Claude Code: `Read Edit Write Glob Grep` plus the `Bash(…)` entries of that list). It never allows `daihon check` or `daihon approve`, and never uses a form that skips every permission prompt (`bypassPermissions`, `--dangerously-skip-permissions` and the like). The default of `sakka add` (read-only) is unchanged.
+
+### How the instructions are passed
+
+The full instructions (the skill, what to do in this session, a summary of the current script, and the spec) are never put into an argument or an environment variable. Linux refuses a single argument that is too large, and the full instructions exceed that limit even for an empty script. Instead, for each run Sakka writes them as files under `sakka/prompts/` in the runtime directory (`state_dir` in `.daihon.toml`, `.daihon/` by default, so `.daihon/sakka/prompts` by default):
+
+- the whole prompt in one file (`{prompt_file}`, `SAKKA_PROMPT_FILE`), and
+- the same text split into files of at most 32768 bytes each, in one folder of their own for that run. They are split at the boundaries of the skill, the session, the summary and the spec, and larger parts are split again before a heading where possible, and always between lines. Reading them in name order gives the reading order.
+
+The last line of every split file is a mark with its position (`n/N`, where N is the number of files in that run) and a value that differs per file and per run. Removing the mark lines and joining the files in name order gives the whole prompt. The arguments carry only the short text of `{kickoff}`, so they stay small (at most 16384 bytes each) however large the script grows; only the number of files grows.
+
+When the agent ends (with any exit code), Sakka removes the files and folders it wrote for that run. In a dialogue they stay while the dialogue lasts, so the agent can read them again. If Sakka is killed and leaves files behind, the next run of Sakka removes them, but never the files of another run of Sakka that is still running. The runtime directory gets a `.gitignore` containing `*`, so these files never go into Git or into the automatic commit, and `sakka sessions` does not list them.
+
+With the default one-shot commands (`sakka add`, `sakka brief`, `sakka answer`), Sakka also checks on its side that nothing was missed: the short text asks the agent to end its answer with a line that starts with `SAKKA-READ:` followed by the mark values of the files it read, in order. When that line is missing, short, or has a wrong value, `brief` and `answer` treat the run like one with validation errors (no automatic commit, exit code 1, `ok: false` in `--json`), and `add` does not write the proposal (exit code 1); each prints one line that names the files whose mark was missing or wrong. Your own commands and the dialogue (`write`, `consult`) are not checked this way.
 
 Examples (a fake agent for tests):
 
@@ -253,7 +270,7 @@ SAKKA_AGENT_CMD='claude -p
   "Bash(sakka validate:*)" "Bash(sakka summary:*)" "Bash(sakka prompt:*)"
   "Bash(kantoku spike list:*)" "Bash(kantoku manual:*)"
   "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)"
-  --append-system-prompt {prompt} {kickoff}' sakka write
+  --append-system-prompt {kickoff} {kickoff}' sakka write
 ```
 
 ## Layout
@@ -263,7 +280,7 @@ skills/sakka/SKILL.md              the skill itself (rules of behavior, how to p
 skills/sakka/reference/            references per situation: questions.md (questions), consult.md (consultation and triage of findings), migrate.md (moving from v1)
 src/context.rs                     reads the script with daihon-core and builds the summary of the current script
 src/prompt.rs                      assembles the prompt ("what to do in this session" per mode)
-src/agent.rs                       starts the agent (the replacement point)
+src/agent.rs                       starts the agent (the replacement point, the instruction files, the reading check)
 src/summary.rs                     the difference of this session (against a snapshot or a past Git state) and the validation output
 src/autocommit.rs                  the automatic commit at the end (script contents only; git init if needed) and finding the newest sakka: commit
 src/install.rs                     installs the skill
@@ -271,6 +288,7 @@ src/add.rs                         sakka add
 src/brief.rs                       sakka brief and sakka sessions (checking the brief file, reading sakka-questions, the session record)
 src/answer.rs                      sakka answer (checking the answers file, the answer lines of the prompt)
 src/build_info.rs, src/source_hash.rs, build.rs   sakka build-info (the build script puts the commit and source hash into the binary)
+tests/arg_size.rs                  the size of each argument of the 9 default commands with a large script (the same on every OS)
 tests/cli.rs                       integration tests (with fake agents as shell scripts; no real model is called)
 tests/fixtures/example-v2/         a copy of Daihon's examples/v2
 ```
