@@ -331,6 +331,7 @@ mod tests {
             validate: ValidateCounts::default(),
             questions: vec![q("q2", "B？"), q("q3", "C？")],
             changes: vec![],
+            changed_ids: Default::default(),
             approvals: vec![],
             approved_personas_changed: vec![],
             commit: CommitInfo::default(),

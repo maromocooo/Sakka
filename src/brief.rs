@@ -178,6 +178,9 @@ pub struct SessionRecord {
     pub questions: Vec<Question>,
     #[serde(default)]
     pub changes: Vec<String>,
+    /// その回の差分で足した・変えた・見送った・消したシナリオの id（古い記録に無いときは 4 つとも空）。
+    #[serde(default)]
+    pub changed_ids: crate::summary::ChangedIds,
     #[serde(default)]
     pub approvals: Vec<String>,
     /// その回の起動の前に承認済みだったのに、中身が変わったペルソナ。

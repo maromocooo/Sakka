@@ -53,6 +53,45 @@ pub struct Summary {
     pub approved_changed: Vec<String>,
 }
 
+/// 今回の差分で足した・変えた・見送った・消したシナリオの id（`--json` の `changed_ids`）。
+///
+/// 差分の項目（daihon-core の [`DiffEntry`]）から作り、差分の文（`changes`）は読み解かない。
+/// 並びは差分の項目の順で、同じ id は 1 回だけ。ペルソナと先行調査は入れない。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChangedIds {
+    /// 今回の回で一覧に足したシナリオ。
+    #[serde(default)]
+    pub added: Vec<String>,
+    /// 1 行の欄を変えた・詳細を書いた・チェックを足した／変えた／消した・見送りから戻したシナリオ。
+    #[serde(default)]
+    pub changed: Vec<String>,
+    /// 見送りに移したシナリオ。
+    #[serde(default)]
+    pub declined: Vec<String>,
+    /// 見送りを通さずに一覧から消したシナリオ。
+    #[serde(default)]
+    pub removed: Vec<String>,
+}
+
+impl ChangedIds {
+    pub fn from_entries(entries: &[DiffEntry]) -> Self {
+        let mut out = Self::default();
+        for e in entries {
+            let list = match e.kind {
+                DiffKind::Added => &mut out.added,
+                DiffKind::Changed | DiffKind::Detailed | DiffKind::StepsChanged | DiffKind::Revived => &mut out.changed,
+                DiffKind::Declined => &mut out.declined,
+                DiffKind::Removed => &mut out.removed,
+                DiffKind::PersonaAdded | DiffKind::PersonaChanged | DiffKind::SpikeAdded | DiffKind::SpikeChanged => continue,
+            };
+            if !list.contains(&e.id) {
+                list.push(e.id.clone());
+            }
+        }
+        out
+    }
+}
+
 /// 承認済みのペルソナが変わったことを知らせる行の印。
 pub const APPROVED_CHANGED_MARK: &str = "承認済みのペルソナを変えた";
 
@@ -177,6 +216,34 @@ mod tests {
             personas: personas.iter().map(|s| s.to_string()).collect(),
             approved_changed: approved_changed.iter().map(|s| s.to_string()).collect(),
         }
+    }
+
+    fn entry(kind: DiffKind, id: &str) -> DiffEntry {
+        DiffEntry { kind, id: id.into(), fields: vec![], checks: vec![], row: None, reason: None }
+    }
+
+    #[test]
+    fn changed_ids_sort_entries_by_kind_once_each_in_order() {
+        let ids = ChangedIds::from_entries(&[
+            entry(DiffKind::Added, "a2"),
+            entry(DiffKind::Added, "a1"),
+            entry(DiffKind::Changed, "c1"),
+            entry(DiffKind::Detailed, "c1"),
+            entry(DiffKind::StepsChanged, "c2"),
+            entry(DiffKind::Revived, "c3"),
+            entry(DiffKind::Declined, "d1"),
+            entry(DiffKind::Removed, "r1"),
+            entry(DiffKind::PersonaAdded, "solo-dev"),
+            entry(DiffKind::PersonaChanged, "other-dev"),
+            entry(DiffKind::SpikeAdded, "sp1"),
+            entry(DiffKind::SpikeChanged, "sp2"),
+        ]);
+        assert_eq!(ids.added, ["a2", "a1"]);
+        assert_eq!(ids.changed, ["c1", "c2", "c3"]);
+        assert_eq!(ids.declined, ["d1"]);
+        assert_eq!(ids.removed, ["r1"]);
+        let json = serde_json::to_string(&ChangedIds::from_entries(&[])).unwrap();
+        assert_eq!(json, r#"{"added":[],"changed":[],"declined":[],"removed":[]}"#);
     }
 
     #[test]

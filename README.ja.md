@@ -132,6 +132,7 @@ sakka write --root path/to/product                              # Claude Code �
   "ok": true,
   "validate": { "errors": 0, "warnings": 2 },
   "changes": ["+ session-rename [P3] @solo-dev: セッションの名前を後から変える"],
+  "changed_ids": { "added": ["session-rename"], "changed": [], "declined": [], "removed": [] },
   "questions": [
     { "id": "q1", "question": "名前に使える文字を絞りますか？", "recommend": "絞らない", "reason": "まずは自由に付けられるほうが手間が少ない", "choices": ["絞る", "絞らない"] }
   ],
@@ -146,13 +147,13 @@ sakka write --root path/to/product                              # Claude Code �
 }
 ```
 
-- `ok` は形式チェックのエラーが 0 で、指示のファイルの読み落としも無いか（下の `read`）。`changes` は今回足した・変えたシナリオとペルソナの 1 行ずつ（`sakka summary` と同じ形の行）。`approvals` は、承認が要るペルソナごとに、人が自分の端末で打つ `daihon approve persona <id>`。`approved_personas_changed` は、起動の前に承認済みだったのに、今回中身が変わったペルソナの id の配列（無ければ空の配列）。締めでも、ふつうの「ペルソナを変えた」とは分けて、`承認済みのペルソナを変えた` の行に出ます。書き換えは止めも戻しもせず、`approvals` にも今までどおり出ます。`notes` は、読めなかった `sakka-questions` の囲みなどの注意。
+- `ok` は形式チェックのエラーが 0 で、指示のファイルの読み落としも無いか（下の `read`）。`changes` は今回足した・変えたシナリオとペルソナの 1 行ずつ（`sakka summary` と同じ形の行）。`changed_ids` は、その行とは別に並べた今回のシナリオの id で、キーはちょうど 4 つ、どれも id の配列（差分の行の順、同じ id は 1 回だけ）です。`added` は一覧に足したシナリオ、`changed` は 1 行の欄（説明・優先度・ペルソナ・`risk`・`after`・`tags`）を変えた・詳細を書いた・チェックを足した／変えた／消した・見送りから戻したシナリオ、`declined` は見送りに移したシナリオ、`removed` は見送りを通さずに一覧から消したシナリオ。`daihon-core` の差分の項目から作り、`changes` の文は読み解きません。ペルソナと先行調査は入りません。何も変えなかった回も、形式チェックのエラーで書けなかった回（`ok` が `false`）も、4 つのキーはそろって出ます（何も変えなければどれも空の配列）。`approvals` は、承認が要るペルソナごとに、人が自分の端末で打つ `daihon approve persona <id>`。`approved_personas_changed` は、起動の前に承認済みだったのに、今回中身が変わったペルソナの id の配列（無ければ空の配列）。締めでも、ふつうの「ペルソナを変えた」とは分けて、`承認済みのペルソナを変えた` の行に出ます。書き換えは止めも戻しもせず、`approvals` にも今までどおり出ます。`notes` は、読めなかった `sakka-questions` の囲みなどの注意。
 - `read` は既定の起動での読み落としの確かめ（下の「指示の渡し方」）。`checked` は確かめたか（1 回きりの既定のコマンドだけ。自分で決めたコマンドでは `false`）、`ok` は印がそろったか（確かめなかったときは `true`）、`missing` は印が無かった・違った指示のファイルの名前（フォルダを除いた名前）の並びです。読み落としがあれば、`ok` が `false` で、commit せず（書かれたファイルは作業中のフォルダに残る）、終了コードは 1 で、`読み落とし` とファイルの名前を 1 行で出します。
 - 形式チェックのエラーが残ったら、`ok` が `false` で、commit せず、終了コードは 1 です。エラーが 0 なら、質問が残っていても台本の変更を commit し（`--no-commit` で止められる）、終了コードは 0 です。エージェントが正常に終わらなかったときも commit せず、終了コードは 1 です。
 - 問答の記録（依頼の本文 `brief.md`、エージェントの答え `agent-output.md`、出した質問・今回の差分の行・commit の `session.json`）は、実行時ディレクトリ（`.daihon.toml` の `state_dir`、既定 `.daihon/`）の下の `sakka/sessions/<問答の id>/` に置きます。実行時ディレクトリには中身が `*` の `.gitignore` を置くので、git には入りません。
 - 呼ぶ側の環境に目印 `DAIHON_AGENT` があってもなくても動きます。起動したエージェントには、ほかのコマンドと同じく目印が付きます（親にあればその値、無ければ `sakka-agent`）。
 
-`sakka sessions` は、そのリポジトリの問答を新しい順に、残っている質問と今回の差分の行つきで出します。`--json` では `sessions` の配列（1 つずつ `session`・`at`・`ok`・`questions`・`changes`・`approvals`・`commit`）を出します。
+`sakka sessions` は、そのリポジトリの問答を新しい順に、残っている質問と今回の差分の行つきで出します。`--json` では `sessions` の配列（1 つずつ `session`・`at`・`ok`・`questions`・`changes`・`changed_ids`（上と同じ形で、その回の分）・`approvals`・`commit`）を出します。
 
 #### 質問に答える（`sakka answer`）
 
