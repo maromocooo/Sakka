@@ -459,6 +459,8 @@ fn print_json(v: &serde_json::Value) {
 struct Round {
     counts: brief::ValidateCounts,
     changes: Vec<String>,
+    /// 今回の差分で足した・変えた・見送った・消したシナリオの id（差分の項目から作る）。
+    changed_ids: summary::ChangedIds,
     approvals: Vec<String>,
     /// 起動の前に承認済みだったのに、中身が変わったペルソナ（知らせるだけ）。
     approved_personas_changed: Vec<String>,
@@ -505,6 +507,7 @@ fn run_round(ws: &Workspace, launch: agent::Launch, args: &AgentArg, say: &Say, 
         .map(|p| brief::ValidateCounts { errors: p.report.errors(), warnings: p.report.warnings() })
         .unwrap_or_default();
     let mut changes: Vec<String> = Vec::new();
+    let mut changed_ids = summary::ChangedIds::default();
     let mut approvals: Vec<String> = Vec::new();
     let mut approved_personas_changed: Vec<String> = Vec::new();
     if let Some(project) = after.v2() {
@@ -512,6 +515,7 @@ fn run_round(ws: &Workspace, launch: agent::Launch, args: &AgentArg, say: &Say, 
         let diff = Summary::new(&old, project);
         say.text(&diff.render("起動の前と比べて"));
         changes = daihon_core::render_diff(&diff.entries).lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect();
+        changed_ids = summary::ChangedIds::from_entries(&diff.entries);
         approvals = diff.personas.iter().map(|p| format!("daihon approve persona {p}")).collect();
         approved_personas_changed = diff.approved_changed.clone();
         let changed = summary::state_changes(&start.snapshot, &summary::snapshot(&after.root, &project.script.dir), &project.script.dir);
@@ -575,6 +579,7 @@ fn run_round(ws: &Workspace, launch: agent::Launch, args: &AgentArg, say: &Say, 
     Ok(Round {
         counts,
         changes,
+        changed_ids,
         approvals,
         approved_personas_changed,
         commit,
@@ -625,6 +630,7 @@ fn finish_round(
             "ok": ok,
             "validate": { "errors": round.counts.errors, "warnings": round.counts.warnings },
             "changes": round.changes,
+            "changed_ids": round.changed_ids,
             "questions": questions,
             "approvals": round.approvals,
             "approved_personas_changed": round.approved_personas_changed,
@@ -674,6 +680,7 @@ fn cmd_brief(root: &Path, file: &Path, json: bool, args: &AgentArg) -> Result<Ex
         validate: round.counts,
         questions: questions.clone(),
         changes: round.changes.clone(),
+        changed_ids: round.changed_ids.clone(),
         approvals: round.approvals.clone(),
         approved_personas_changed: round.approved_personas_changed.clone(),
         commit: round.commit.clone(),
@@ -740,6 +747,7 @@ fn cmd_answer(root: &Path, file: &Path, session: &str, json: bool, args: &AgentA
         validate: round.counts,
         questions: questions.clone(),
         changes: round.changes.clone(),
+        changed_ids: round.changed_ids.clone(),
         approvals: round.approvals.clone(),
         approved_personas_changed: round.approved_personas_changed.clone(),
         commit: round.commit.clone(),
@@ -765,6 +773,7 @@ fn cmd_sessions(root: &Path, json: bool) -> Result<ExitCode> {
                     "ok": r.ok,
                     "questions": r.questions,
                     "changes": r.changes,
+                    "changed_ids": r.changed_ids,
                     "approvals": r.approvals,
                     "commit": { "made": r.commit.made, "id": r.commit.id },
                 })
